@@ -1,4 +1,5 @@
 import io
+import struct
 
 import numpy as np
 import pandas as pd
@@ -37,6 +38,44 @@ def test_frames_get_black_bars_like_youtube():
             side_bar = pixels[:, :100].mean() < 10
             sizes["top" if top_bar else "side" if side_bar else "none"] = True
     assert sizes.keys() == {"top", "side"}
+
+
+def tfrecord(records):
+    out = b""
+    for data in records:
+        out += struct.pack("<Q", len(data)) + b"\0" * 4 + data + b"\0" * 4
+    return out
+
+
+def test_yt8m_codes_reads_every_record():
+    example = lambda code: (b"\n\x14\n\x12\n\x02id\x12\x08\n\x06\n\x04" + code.encode()
+                            + b"\n\x06labels\x12\x03\x1a\x01\x05")
+    data = tfrecord([example("Ab12"), b"no id here", example("Zz-_")])
+    assert visual_probe.yt8m_codes(data) == ["Ab12", "Zz-_"]
+
+
+def test_youtube_id_parses_the_lookup(monkeypatch):
+    monkeypatch.setattr(visual_probe, "fetch", lambda url: b'i("Ab12","dQw4w9WgXcQ");')
+    assert visual_probe.youtube_id("Ab12") == "dQw4w9WgXcQ"
+    monkeypatch.setattr(visual_probe, "fetch", lambda url: None)
+    assert visual_probe.youtube_id("Ab12") is None
+
+
+def test_youtube_images_skips_missing_and_placeholder_images(monkeypatch):
+    def jpeg(size):
+        buffer = io.BytesIO()
+        Image.new("RGB", size, "green").save(buffer, format="JPEG")
+        return buffer.getvalue()
+
+    served = {"hq1": jpeg((480, 360)), "hq2": jpeg((120, 90)), "hq3": None,
+              "maxresdefault": jpeg((640, 480))}
+    monkeypatch.setattr(visual_probe, "fetch",
+                        lambda url: served[url.rsplit("/", 1)[1].removesuffix(".jpg")])
+    images = visual_probe.youtube_images("dQw4w9WgXcQ")
+    assert [image.size for image in images] == [(480, 360), (1280, 720)]
+
+    monkeypatch.setattr(visual_probe, "fetch", lambda url: None)    # a deleted video
+    assert visual_probe.youtube_images("dQw4w9WgXcQ") == []
 
 
 def test_center_crop_keeps_the_aspect():

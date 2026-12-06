@@ -8,15 +8,24 @@ Run from the repo root:
 build keeps one small embedding file per source file and deletes each download
 once it is embedded, so it can be stopped and rerun without starting over.
 
-Data: Community Forensics (Park and Owens, CVPR 2025). The commercial-model
-images are CC BY 4.0, the rest CC BY-NC-SA 4.0, non-commercial use only.
+Data:
+- Community Forensics (Park and Owens, CVPR 2025), AI images and real photos.
+  The commercial-model images are CC BY 4.0, the rest CC BY-NC-SA 4.0,
+  non-commercial use only.
+- Real YouTube frames and thumbnails from videos in YouTube-8M (Google, 2016-2018),
+  from before AI video tools existed. Without these the model learns "not a
+  natural photo" instead of "AI", and flags real thumbnails and gameplay as AI.
 """
 
 import hashlib
 import io
 import json
+import re
 import shutil
+import struct
 import sys
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +51,14 @@ SOURCES = [
     *[(SMALL_REPO, f"data/HFCF_small_{i}.parquet") for i in (0, 32, 64)],
     *[(SMALL_REPO, f"data/HFCF_small_{i}.parquet") for i in (95, 106, 118, 129, 141, 152, 164, 175)],
 ]
+
+# YouTube-8M video level files, about 930 videos each. Videos are listed under
+# 4 character codes that the lookup service turns into real YouTube IDs
+YT8M_FILE_URL = "http://us.data.yt8m.org/2/video/train/{}.tfrecord"
+YT8M_LOOKUP_URL = "http://data.yt8m.org/2/j/i/{}/{}.js"
+YT8M_FILES = ["trainAa", "trainBk", "trainCw", "trainDf", "trainEp",
+              "trainFz", "trainGj", "trainHt", "trainJc", "trainKm"]
+MIN_IMAGE_WIDTH = 200   # anything smaller is a placeholder, not a real frame
 
 EXTERNAL_DIR = DATA_DIR / "external"
 DOWNLOAD_DIR = EXTERNAL_DIR / "download"
@@ -91,8 +108,16 @@ def youtube_like(image, rng: np.random.Generator):
         out = Image.new("RGB", (480, 360))
         out.paste(content, ((480 - content.width) // 2, (360 - content.height) // 2))
 
+    return reencode(out, rng)
+
+
+def reencode(image, rng: np.random.Generator):
+    """Saves as a JPEG of random quality. Every training image, AI or real, ends
+    with this step, so compression cannot tell the two apart."""
+    from PIL import Image
+
     buffer = io.BytesIO()
-    out.save(buffer, format="JPEG", quality=int(rng.integers(*JPEG_QUALITY, endpoint=True)))
+    image.save(buffer, format="JPEG", quality=int(rng.integers(*JPEG_QUALITY, endpoint=True)))
     buffer.seek(0)
     return Image.open(buffer).convert("RGB")
 
@@ -159,10 +184,96 @@ def build_one(repo: str, filename: str) -> None:
     print(f"  saved {out_path.name}, deleted the download")
 
 
+def fetch(url: str) -> bytes | None:
+    """GET a URL. None when it does not exist or the request fails."""
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            return response.read()
+    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        return None
+
+
+def yt8m_codes(tfrecord: bytes) -> list[str]:
+    """The 4 character video codes in a YouTube-8M file. A TFRecord file is a
+    list of records, each an 8 byte length, a 4 byte checksum, the data and
+    another 4 byte checksum. The code sits under the "id" key in each record."""
+    codes, pos = [], 0
+    while pos + 12 <= len(tfrecord):
+        (length,) = struct.unpack("<Q", tfrecord[pos:pos + 8])
+        record = tfrecord[pos + 12:pos + 12 + length]
+        match = re.search(rb"\n\x02id\x12\x08\n\x06\n\x04(.{4})", record, re.S)
+        if match:
+            codes.append(match.group(1).decode("ascii", "replace"))
+        pos += 16 + length
+    return codes
+
+
+def youtube_id(code: str) -> str | None:
+    body = fetch(YT8M_LOOKUP_URL.format(code[:2], code))
+    match = re.search(rb'i\("[^"]+","([A-Za-z0-9_-]{11})"\)', body or b"")
+    return match.group(1).decode() if match else None
+
+
+def youtube_images(video_id: str) -> list:
+    """The 3 auto frames plus the full size thumbnail when it exists, prepared
+    the same way as everything else. Deleted videos give nothing."""
+    from PIL import Image
+
+    rng = np.random.default_rng(int(hashlib.sha1(video_id.encode()).hexdigest(), 16) % 10**9)
+    images = []
+    for name in ("hq1", "hq2", "hq3", "maxresdefault"):
+        data = fetch(f"https://i.ytimg.com/vi/{video_id}/{name}.jpg")
+        if not data:
+            continue
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                image = image.convert("RGB")
+        except Exception:
+            continue
+        if image.width < MIN_IMAGE_WIDTH:
+            continue
+        if name == "maxresdefault" and image.size != (1280, 720):
+            image = center_crop(image, 16 / 9).resize((1280, 720), Image.BICUBIC)
+        images.append(reencode(image, rng))
+    return images
+
+
+def build_youtube_one(name: str) -> None:
+    out_path = EMBEDDING_DIR / f"yt8m_{name}.parquet"
+    if out_path.exists():
+        print(f"yt8m {name}: already embedded, skipped")
+        return
+    tfrecord = fetch(YT8M_FILE_URL.format(name))
+    if not tfrecord:
+        print(f"yt8m {name}: file not available, skipped")
+        return
+    codes = yt8m_codes(tfrecord)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        video_ids = [v for v in pool.map(youtube_id, codes) if v]
+        per_video = list(pool.map(youtube_images, video_ids))
+    images = [image for video in per_video for image in video]
+    owners = [vid for vid, video in zip(video_ids, per_video) for _ in video]
+    print(f"yt8m {name}: {len(codes)} videos listed, {len(video_ids)} looked up, "
+          f"{sum(1 for v in per_video if v)} still online, {len(images)} images")
+
+    part = pd.DataFrame(embed_images(images), columns=EMBEDDING_COLUMNS)
+    part.insert(0, "label", 0)
+    part.insert(1, "model_name", "")
+    part.insert(2, "subset", "YouTube")
+    part.insert(3, "real_source", "YouTube-8M")
+    part.insert(4, "source_file", f"yt8m/{name}")
+    part.insert(5, "video_id", owners)
+    EMBEDDING_DIR.mkdir(parents=True, exist_ok=True)
+    part.to_parquet(out_path, index=False)
+
+
 def build() -> None:
     for repo, filename in SOURCES:
         build_one(repo, filename)
     shutil.rmtree(DOWNLOAD_DIR, ignore_errors=True)
+    for name in YT8M_FILES:
+        build_youtube_one(name)
 
 
 # ---------- train ----------
@@ -171,7 +282,9 @@ def load_external() -> pd.DataFrame:
     missing = [f for _, f in SOURCES if not embedding_path(f).exists()]
     if missing:
         sys.exit(f"Run build first, {len(missing)} files are not embedded yet")
-    return pd.concat([pd.read_parquet(embedding_path(f)) for _, f in SOURCES], ignore_index=True)
+    files = [embedding_path(f) for _, f in SOURCES]
+    files += [p for name in YT8M_FILES if (p := EMBEDDING_DIR / f"yt8m_{name}.parquet").exists()]
+    return pd.concat([pd.read_parquet(p) for p in files], ignore_index=True)
 
 
 def in_holdout(key: str) -> bool:
@@ -217,8 +330,9 @@ def train() -> None:
 
     data = load_external()
     X, y = data[EMBEDDING_COLUMNS], data["label"].to_numpy()
+    youtube_real = (data["subset"] == "YouTube").to_numpy()
     print(f"{len(data)} images, {int(y.sum())} AI from {data.loc[y == 1, 'model_name'].nunique()} "
-          f"generators, {int((y == 0).sum())} real")
+          f"generators, {int((y == 0).sum())} real ({int(youtube_real.sum())} from YouTube)")
 
     # hold out whole generators, so the score says how well it catches generators
     # it never saw, which is the situation with every new AI tool
@@ -229,8 +343,14 @@ def train() -> None:
     by_c = {}
     for c in C_VALUES:
         probe = new_probe(c).fit(X[~holdout], y[~holdout])
-        by_c[c] = float(roc_auc_score(y[holdout], score_images(probe, X[holdout].to_numpy())))
-        print(f"  C={c}: AUC on held out generators {by_c[c]:.3f}")
+        scores = score_images(probe, X[holdout].to_numpy())
+        by_c[c] = float(roc_auc_score(y[holdout], scores))
+        # the harder half: held out AI against held out real YouTube images
+        hard = youtube_real[holdout] | (y[holdout] == 1)
+        vs_youtube = (float(roc_auc_score(y[holdout][hard], scores[hard]))
+                      if youtube_real[holdout].any() else float("nan"))
+        print(f"  C={c}: AUC on held out generators {by_c[c]:.3f}, "
+              f"against real YouTube images only {vs_youtube:.3f}")
     best_c = max(by_c, key=by_c.get)
 
     # the question that matters most: does it catch a commercial generator it never saw?
@@ -280,6 +400,7 @@ def train() -> None:
         "external_images": len(data),
         "external_ai": int(y.sum()),
         "external_generators": int(data.loc[y == 1, "model_name"].nunique()),
+        "external_youtube_real": int(youtube_real.sum()),
         "c_by_holdout_auc": {str(k): v for k, v in by_c.items()},
         "best_c": best_c,
         "unseen_commercial_generator_auc": unseen_commercial,
