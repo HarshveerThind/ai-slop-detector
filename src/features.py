@@ -209,13 +209,9 @@ def _load_clip():
     return model, preprocess, device
 
 
-def image_embedding(paths: list[Path]) -> np.ndarray:
-    """Encodes every image that exists, L2 normalizes each, averages, normalizes
-    again. All NaN when there is no usable image."""
-    import torch
+def load_images(paths: list[Path]) -> list:
+    """Opens every image that exists as RGB, skipping missing or broken files."""
     from PIL import Image, UnidentifiedImageError
-
-    model, preprocess, device = _load_clip()
 
     images = []
     for path in paths:
@@ -223,17 +219,34 @@ def image_embedding(paths: list[Path]) -> np.ndarray:
             continue
         try:
             with Image.open(path) as image:
-                images.append(preprocess(image.convert("RGB")))
+                images.append(image.convert("RGB"))
         except (OSError, UnidentifiedImageError):
             continue
+    return images
+
+
+def embed_images(images: list, batch_size: int = 256) -> np.ndarray:
+    """CLIP embedding of each image, L2 normalized. Shape (len(images), 512)."""
+    import torch
+
+    model, preprocess, device = _load_clip()
+    out = []
+    for start in range(0, len(images), batch_size):
+        batch = torch.stack([preprocess(image) for image in images[start:start + batch_size]])
+        with torch.no_grad():
+            encoded = model.encode_image(batch.to(device)).float()
+        out.append((encoded / encoded.norm(dim=-1, keepdim=True)).cpu().numpy())
+    return np.concatenate(out) if out else np.empty((0, EMBEDDING_SIZE), dtype=np.float32)
+
+
+def image_embedding(paths: list[Path]) -> np.ndarray:
+    """Encodes every image that exists, L2 normalizes each, averages, normalizes
+    again. All NaN when there is no usable image."""
+    images = load_images(paths)
     if not images:
         return np.full(EMBEDDING_SIZE, np.nan, dtype=np.float32)
-
-    with torch.no_grad():
-        encoded = model.encode_image(torch.stack(images).to(device)).float()
-    encoded = encoded / encoded.norm(dim=-1, keepdim=True)
-    mean = encoded.mean(dim=0)
-    return (mean / mean.norm()).cpu().numpy().astype(np.float32)
+    mean = embed_images(images).mean(axis=0)
+    return (mean / np.linalg.norm(mean)).astype(np.float32)
 
 
 def build_visual_cache(cache_name: str = "visual",
