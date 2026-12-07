@@ -7,3 +7,5 @@ tests/
 .git/
 packages/
 **/__pycache__/
+
+models/voice_probe.joblib

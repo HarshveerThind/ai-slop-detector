@@ -13,18 +13,21 @@ RUN grep -E '^(torch|torchvision)==' requirements.txt > torch-requirements.txt \
         --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir -r requirements.txt
 
+# download the pretrained weights now so containers do not download on start.
+# The model names come from models/config.json so they always match the trained
+# models, and this happens before the code is copied, so a code change does not
+# download the 1.5 GB of weights again. Same calls as features._load_clip and
+# features._load_voice_pipeline, so they find the weights in the cache.
+ENV HF_HOME=/app/hf-cache
+COPY models/config.json models/config.json
+RUN python -c "import json, open_clip; from transformers import pipeline; \
+config = json.load(open('models/config.json')); \
+open_clip.create_model_and_transforms(config['clip_model'], pretrained=config['clip_pretrained']); \
+pipeline('audio-classification', model=config['voice_model_id'])"
+ENV HF_HUB_OFFLINE=1
+
 COPY src/ src/
 COPY models/ models/
-
-# download the weights now so containers do not download on start.
-# the voice model comes from models/config.json so it always matches the trained models
-ENV HF_HOME=/app/hf-cache
-RUN python -c "import json, sys; sys.path.insert(0, 'src'); \
-import features; \
-config = json.load(open('models/config.json')); \
-features._load_clip(); \
-features._load_voice_pipeline(config['voice_model_id'])"
-ENV HF_HUB_OFFLINE=1
 
 EXPOSE 8000
 # no access log, it would store client IPs. api.py logs requests without them
