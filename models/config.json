@@ -1,5 +1,5 @@
 {
-  "model_version": "2026-11-04T00:30:40Z",
+  "model_version": "2026-12-07T00:35:04Z",
   "METADATA_FEATURES": [
     "title_len",
     "title_word_count",
@@ -29,6 +29,12 @@
   ],
   "clip_model": "ViT-B-32",
   "clip_pretrained": "laion2b_s34b_b79k",
+  "visual_model": "visual_probe.joblib",
+  "visual_images": [
+    "frame1_path",
+    "frame2_path",
+    "frame3_path"
+  ],
   "voice_model_id": "Gustking/wav2vec2-large-xlsr-deepfake-audio-classification",
   "voice_fake_label": "fake",
   "stack_full": [
@@ -41,28 +47,27 @@
     "visuals"
   ],
   "fill_values": {
-    "metadata": 0.3187527822964077,
-    "visuals": 0.24664061984456168,
+    "metadata": 0.3249729620860984,
+    "visuals": 0.26034226106790676,
     "voice": 0.188498851070862
   },
-  "threshold": 0.21036553097573377,
+  "threshold": 0.39550736070327036,
   "unsure_band": [
-    0.06036553097573377,
-    0.36036553097573376
+    0.24550736070327037,
+    0.5455073607032703
   ],
   "sub_thresholds": {
-    "metadata": 0.0008,
-    "visuals": 0.1557,
+    "metadata": 0.9468,
+    "visuals": 0.9009,
     "voice": 0.2196
   },
-  "visual_c": 10,
   "training_rows": {
     "total": 82,
     "channels": 19,
-    "label_positive": 30,
-    "ai_visuals_positive": 20,
+    "label_positive": 21,
+    "ai_visuals_positive": 11,
     "ai_voice_positive": 21,
-    "with_embedding": 82,
+    "with_visuals": 82,
     "with_voice": 82
   }
 }
