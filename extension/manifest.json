@@ -3,7 +3,7 @@
   "name": "AI Slop Detector",
   "version": "0.1.0",
   "description": "Detects AI generated videos on YouTube",
-  "permissions": ["activeTab", "storage"],
+  "permissions": ["activeTab", "storage", "scripting"],
   "host_permissions": [
     "https://www.youtube.com/*",
     "http://localhost:8000/*"

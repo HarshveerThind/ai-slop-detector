@@ -47,7 +47,8 @@ async function setBadge(tabId, result) {
 }
 
 // voice is null once the result includes the voice, otherwise where the voice check is:
-// { status: "listening", seconds, waiting } | { status: "checking" } | { status: "unavailable" }
+// { status: "listening", seconds, waiting } | { status: "checking" }
+// | { status: "unavailable", reason } with reason no_listener, failed, left, silent or server
 async function finish(videoId, tabId, result, voice = null) {
   await setState(videoId, { state: "done", result, voice });
   await setBadge(tabId, result);
@@ -105,21 +106,38 @@ async function cachedScore(videoId) {
   return { error: await errorMessage(response) };
 }
 
-// asks the content script for the audio it has heard
-async function requestClip(tabId, videoId) {
+// starts the listener in a tab that does not have one, for example a YouTube tab
+// that was open before the extension was installed or updated
+async function injectListener(tabId) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function askForClip(tabId, videoId) {
   try {
     const reply = await chrome.tabs.sendMessage(tabId, { type: "requestClip", videoId });
-    return reply || { status: "unavailable" };
+    // an old copy of the listener answers without a status
+    return reply && reply.status ? reply : null;
   } catch (e) {
-    // no content script in this tab, for example it was open before the extension loaded
-    return { status: "unavailable" };
+    return null; // nothing is listening in this tab
   }
+}
+
+// asks the content script for the audio it has heard, starting it if it is missing
+async function requestClip(tabId, videoId) {
+  let reply = await askForClip(tabId, videoId);
+  if (!reply && (await injectListener(tabId))) reply = await askForClip(tabId, videoId);
+  return reply || { status: "unavailable", reason: "no_listener" };
 }
 
 function voiceFromReply(reply) {
   return reply.status === "listening"
     ? { status: "listening", seconds: reply.seconds || 0, waiting: reply.waiting || null }
-    : { status: "unavailable" };
+    : { status: "unavailable", reason: reply.reason || "failed" };
 }
 
 async function startScan(videoId, tabId, force) {
@@ -180,11 +198,13 @@ async function scoreWithClip(videoId, tabId, clip) {
 
   const scored = await postScore(videoId, clip);
   if (scored.error) {
-    if (shown) await finish(videoId, tabId, shown, { status: "unavailable" });
+    if (shown) await finish(videoId, tabId, shown, { status: "unavailable", reason: "server" });
     else await setState(videoId, { state: "error", error: scored.error });
     return;
   }
-  await finish(videoId, tabId, scored.result);
+  // the server leaves the voice out when the clip is silent, for example a muted tab
+  const voice = scored.result.audio_used ? null : { status: "unavailable", reason: "silent" };
+  await finish(videoId, tabId, scored.result, voice);
 }
 
 async function updateVoice(videoId, voice) {
@@ -216,7 +236,7 @@ async function handleMessage(message, sender) {
       break;
     }
     case "voiceUnavailable":
-      await updateVoice(videoId, { status: "unavailable" });
+      await updateVoice(videoId, { status: "unavailable", reason: message.reason || "failed" });
       break;
     case "navigated": {
       const current = videoId ? await getState(videoId) : null;
@@ -225,6 +245,12 @@ async function handleMessage(message, sender) {
     }
   }
 }
+
+// YouTube tabs that are already open get the listener without a refresh
+chrome.runtime.onInstalled.addListener(async () => {
+  const tabs = await chrome.tabs.query({ url: "https://www.youtube.com/*" });
+  await Promise.all(tabs.map((tab) => injectListener(tab.id)));
+});
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // requestClip is answered by the content script, not here

@@ -92,7 +92,7 @@ uvicorn api:app --app-dir src --port 8000
 
 Then load the extension: open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and pick the `extension` folder. `extension/config.js` points at `http://localhost:8000` by default.
 
-Run the tests with `pytest`, and the extension's background worker tests with `node --test tests/extension/background.test.mjs`.
+Run the tests with `pytest`, and the extension tests with `node --test tests/extension/background.test.mjs tests/extension/content.test.mjs`.
 
 With Docker:
 

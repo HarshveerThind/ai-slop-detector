@@ -73,7 +73,13 @@ function voiceRowText(voice) {
 function voiceNoteText(voice) {
   if (voice.status === "checking") return "Checking the voice, the score will update";
   if (voice.status === "unavailable") {
-    return "Voice not checked. Play the video with sound, then press Rescan";
+    return {
+      no_listener: "Voice not checked. Refresh the YouTube tab, play the video, then press Rescan",
+      failed: "Voice not checked, this video's audio could not be captured",
+      left: "Voice not checked, you left the video before 20 seconds played",
+      silent: "Voice not checked, the audio was silent. Unmute the video, then press Rescan",
+      server: "Voice check failed on the server, press Rescan to try again",
+    }[voice.reason] || "Voice not checked. Play the video with sound, then press Rescan";
   }
   if (voice.waiting === "ad") return "The voice check continues after the ad";
   if (voice.waiting === "paused" || voice.waiting === "no_video") {

@@ -10,13 +10,17 @@ const VIDEO = "abcdefghijk";
 const TAB = 7;
 const CLIP = { status: "ready", audioBase64: btoa("fake webm"), mimeType: "audio/webm" };
 
-function result(audio) {
+function result(audio, silent = false) {
+  if (silent) audio = false;
   return { video_id: VIDEO, overall: audio ? 0.9 : 0.4, verdict: audio ? "likely_ai" : "unsure",
            voice: audio ? 0.95 : null, visuals: 0.3, metadata: 0.2, reasons: [], audio_used: audio };
 }
 
-// clipReplies: what the content script answers to each requestClip, in order
-function load({ cached = null, clipReplies = [], postFails = false } = {}) {
+// clipReplies: what the content script answers to each requestClip, in order.
+// injectFixes: no listener until the worker injects one, then clipReplies apply
+function load({ cached = null, clipReplies = [], postFails = false, injectFixes = false,
+                silentAudio = false } = {}) {
+  let injected = false;
   const store = {};
   const calls = [];
   let listener = null;
@@ -28,12 +32,22 @@ function load({ cached = null, clipReplies = [], postFails = false } = {}) {
     } },
     action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {},
               setBadgeTextColor: async () => {} },
-    tabs: { sendMessage: async (tabId, message) => {
-      calls.push(["requestClip"]);
-      if (!replies.length) throw new Error("no content script");
-      return replies.length > 1 ? replies.shift() : replies[0];
+    tabs: {
+      sendMessage: async (tabId, message) => {
+        calls.push(["requestClip"]);
+        if (!replies.length || (injectFixes && !injected)) throw new Error("no content script");
+        return replies.length > 1 ? replies.shift() : replies[0];
+      },
+      query: async () => [],
+    },
+    scripting: { executeScript: async () => {
+      calls.push(["inject"]);
+      injected = true;
     } },
-    runtime: { onMessage: { addListener: (fn) => { listener = fn; } } },
+    runtime: {
+      onMessage: { addListener: (fn) => { listener = fn; } },
+      onInstalled: { addListener: () => {} },
+    },
   };
   const fetch = async (url, options = {}) => {
     if (!options.method) {
@@ -43,7 +57,7 @@ function load({ cached = null, clipReplies = [], postFails = false } = {}) {
     const withAudio = options.body.has("audio");
     calls.push(["POST", withAudio]);
     if (postFails && withAudio) return new Response(JSON.stringify({ detail: "boom" }), { status: 502 });
-    return new Response(JSON.stringify(result(withAudio)));
+    return new Response(JSON.stringify(result(withAudio, silentAudio)));
   };
   const context = { chrome, fetch, FormData, Blob, Response, atob, btoa, console, Date,
                     importScripts: () => {}, API_BASE: "http://test" };
@@ -107,11 +121,31 @@ test("cached without voice: shown at once, voice check still runs", async () => 
   assert.equal(bg.state().voice.status, "listening");
 });
 
-test("no content script: instant result, voice marked not checked", async () => {
+test("no listener even after injecting: instant result, voice says why", async () => {
   const bg = load();
   await click(bg);
-  assert.deepEqual(bg.calls, [["GET"], ["requestClip"], ["POST", false]]);
-  assert.deepEqual(bg.state().voice, { status: "unavailable" });
+  assert.deepEqual(bg.calls, [["GET"], ["requestClip"], ["inject"], ["requestClip"], ["POST", false]]);
+  assert.deepEqual(bg.state().voice, { status: "unavailable", reason: "no_listener" });
+});
+
+test("tab opened before the extension: listener injected, voice check runs", async () => {
+  const bg = load({ injectFixes: true, clipReplies: [{ status: "listening", seconds: 0 }] });
+  await click(bg);
+  assert.deepEqual(bg.calls.slice(0, 4), [["GET"], ["requestClip"], ["inject"], ["requestClip"]]);
+  assert.equal(bg.state().voice.status, "listening");
+});
+
+test("an old listener that answers without a status counts as missing", async () => {
+  const bg = load({ clipReplies: [{ ok: true }] });
+  await click(bg);
+  assert.ok(bg.calls.some(([name]) => name === "inject"));
+  assert.equal(bg.state().voice.reason, "no_listener");
+});
+
+test("silent clip: result kept, voice says the audio was silent", async () => {
+  const bg = load({ clipReplies: [CLIP], silentAudio: true });
+  await click(bg);
+  assert.deepEqual(bg.state().voice, { status: "unavailable", reason: "silent" });
 });
 
 test("voice scan fails: the instant result stays on screen", async () => {
@@ -120,14 +154,14 @@ test("voice scan fails: the instant result stays on screen", async () => {
   await bg.send({ type: "clipReady", videoId: VIDEO, ...CLIP });
   assert.equal(bg.state().state, "done");
   assert.equal(bg.state().result.audio_used, false);
-  assert.deepEqual(bg.state().voice, { status: "unavailable" });
+  assert.deepEqual(bg.state().voice, { status: "unavailable", reason: "server" });
 });
 
 test("leaving the video before 20 seconds: voice marked not checked", async () => {
   const bg = load({ clipReplies: [{ status: "listening", seconds: 3 }] });
   await click(bg);
-  await bg.send({ type: "voiceUnavailable", videoId: VIDEO });
-  assert.deepEqual(bg.state().voice, { status: "unavailable" });
+  await bg.send({ type: "voiceUnavailable", videoId: VIDEO, reason: "left" });
+  assert.deepEqual(bg.state().voice, { status: "unavailable", reason: "left" });
 });
 
 test("progress after the voice is in does not overwrite the result", async () => {
