@@ -129,9 +129,9 @@ def test_collect_stops_on_a_long_failure_streak(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(bc, "init_db", lambda quiet=True: init_db(db, quiet=True))
     monkeypatch.setattr(bc, "PAUSE_SECONDS", (0, 0))
     monkeypatch.setattr(bc, "STOP_AFTER_FAILURES", 3)
-    monkeypatch.setattr(bc, "collect_media", lambda r: (_ for _ in ()).throw(RuntimeError("not a bot")))
+    monkeypatch.setattr(bc, "collect_media", lambda r: (_ for _ in ()).throw(RuntimeError("Sign in to confirm you're not a bot")))
     rows = [row(f"v{i:03d}", f"C{i}") for i in range(120)]
     bc.save("selected.json", [{"row": r, "source": "slop_shorts", "label": 1} for r in rows])
     bc.collect()
     assert "blocking" in capsys.readouterr().out
-    assert len(bc.load("failures.json")) == 50       # stopped after the first batch
+    assert bc.load("failures.json") == {}     # blocks are not held against the videos

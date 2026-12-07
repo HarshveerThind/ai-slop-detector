@@ -330,6 +330,7 @@ STOP_AFTER_FAILURES = 25     # in a row, usually means YouTube is blocking downl
 WORKERS = 2
 PAUSE_SECONDS = (2.0, 5.0)   # wait before each download, so YouTube does not block us
 MAX_TRIES = 2                # a video that fails in this many runs is skipped for good
+BLOCKED = "confirm you"      # yt-dlp's "Sign in to confirm you're not a bot": YouTube, not the video
 
 
 def paced_collect(row: dict) -> dict:
@@ -371,7 +372,8 @@ def collect() -> None:
                     try:
                         row = job.result()
                     except Exception as error:
-                        failures[video_id] = failures.get(video_id, 0) + 1
+                        if BLOCKED not in str(error):
+                            failures[video_id] = failures.get(video_id, 0) + 1
                         failed += 1
                         in_a_row += 1
                         print(f"  {video_id} failed: {str(error)[:120]}")
