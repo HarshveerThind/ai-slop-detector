@@ -75,9 +75,9 @@ def binary_metrics(y, scores, threshold: float) -> dict:
 
 def own_threshold_metrics(y, scores) -> dict:
     """Metrics at the score's own best F1 threshold, since sub-scores are not on
-    the same scale as the stacker."""
+    the same scale as the stacker. Rows with no score or no label are left out."""
     y, scores = np.asarray(y, dtype=float), np.asarray(scores, dtype=float)
-    keep = ~np.isnan(scores)
+    keep = ~np.isnan(scores) & ~np.isnan(y)
     return binary_metrics(y, scores, best_f1_threshold(y[keep], scores[keep]))
 
 
@@ -113,7 +113,7 @@ def load_training_frame(probe) -> pd.DataFrame:
         [metadata_features(r, parse_time(r["collected_at"])) for r in rows]
     )[METADATA_FEATURES]
     base = pd.DataFrame(rows)[
-        ["video_id", "channel_id", "channel_title", "label",
+        ["video_id", "channel_id", "channel_title", "source", "label",
          "ai_voice", "ai_visuals", "ai_thumbnail", "disclosure_flag"]
     ].rename(columns={"disclosure_flag": "raw_disclosure"})
     frame = pd.concat([base, features], axis=1)
@@ -128,7 +128,9 @@ def main() -> None:
     probe = joblib.load(MODEL_DIR / VISUAL_PROBE)
     frame = load_training_frame(probe)
     labels = frame["label"].to_numpy()
-    visual_labels = frame["ai_visuals"].to_numpy()
+    # bulk collected rows have ai_voice unknown, which shows up as NaN
+    visual_labels = frame["ai_visuals"].to_numpy(dtype=float)
+    voice_labels = frame["ai_voice"].to_numpy(dtype=float)
     print(f"{len(frame)} train rows from {frame['channel_id'].nunique()} channels, "
           f"{int(labels.sum())} positive")
 
@@ -163,8 +165,13 @@ def main() -> None:
         "stacker_no_voice vs label": binary_metrics(labels, no_voice_oof, threshold),
         "metadata vs label": own_threshold_metrics(labels, metadata_oof),
         "visuals vs ai_visuals": own_threshold_metrics(visual_labels, visuals),
-        "voice vs ai_voice": own_threshold_metrics(frame["ai_voice"], voice),
+        "voice vs ai_voice": own_threshold_metrics(voice_labels, voice),
     }
+    # the hand labeled rows are the closest to real use, so they get their own line
+    hand = (frame["source"] == "hand").to_numpy()
+    if hand.any() and not hand.all():
+        metrics["stacker_full vs label, hand rows"] = binary_metrics(
+            labels[hand], full_oof[hand], threshold)
     baselines = {
         "disclosure flag vs label": binary_metrics(labels, frame["raw_disclosure"], 0.5),
         "metadata alone vs label": own_threshold_metrics(labels, metadata_oof),
@@ -211,8 +218,9 @@ def main() -> None:
             "total": len(frame),
             "channels": int(frame["channel_id"].nunique()),
             "label_positive": int(labels.sum()),
-            "ai_visuals_positive": int(visual_labels.sum()),
-            "ai_voice_positive": int(frame["ai_voice"].sum()),
+            "ai_visuals_positive": int(np.nansum(visual_labels)),
+            "ai_voice_positive": int(np.nansum(voice_labels)),
+            "by_source": {k: int(v) for k, v in frame["source"].value_counts().items()},
             "with_visuals": int(np.sum(~np.isnan(visuals))),
             "with_voice": int(np.sum(~np.isnan(voice))),
         },
