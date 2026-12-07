@@ -64,3 +64,12 @@ def test_holdout_folds_never_split_a_group():
                          "group": [f"g{i % 7}" for i in range(30)]})
     for fit_idx, score_idx in vp.holdout_folds(data):
         assert not set(data["group"].iloc[fit_idx]) & set(data["group"].iloc[score_idx])
+
+
+@pytest.mark.parametrize("name, book", [
+    ("dorothy_and_wizard_oz_01_f000006", "dorothy_and_wizard_oz"),
+    ("jane_eyre_f000123", "jane_eyre"),
+    ("wives_and_daughters_12_f000001", "wives_and_daughters"),
+])
+def test_book_of(name, book, tmp_path):
+    assert vp.book_of(tmp_path / f"{name}.wav") == book

@@ -22,6 +22,7 @@ speech, so background music cannot become a sign of either side.
 
 import json
 import random
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -162,6 +163,11 @@ def mlaad_folders() -> list[tuple[str, int, Path]]:
     return folders
 
 
+def book_of(path: Path) -> str:
+    """M-AILABS files are named <book>_<chapter>_f<number>.wav."""
+    return re.sub(r"(_\d+)?_f\d+$", "", path.stem)
+
+
 def safe_name(name: str) -> str:
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
 
@@ -185,9 +191,9 @@ def build_mlaad(backgrounds: list[np.ndarray]) -> None:
                              int(rng.integers(len(background))))
             windows.append(window)
             # for holdouts, AI speech is grouped by system across languages,
-            # real speech by folder
+            # real speech by audiobook
             meta.append({"label": label, "system": name if label else "m-ailabs",
-                         "group": name.split("/", 1)[1] if label else name,
+                         "group": name.split("/", 1)[1] if label else f"{name}/{book_of(path)}",
                          "mixed": int(mixed)})
         if windows:
             save_part(out_name, list(window_embeddings(windows, VOICE_MODEL["model_id"])), meta)
