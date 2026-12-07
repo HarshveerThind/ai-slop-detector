@@ -3,7 +3,8 @@
 A Chrome extension for YouTube. Click it while watching a video and it gives a probability that the video is AI generated, plus three sub-scores that act as the reasons.
 
 ```
-87% likely AI
+Likely AI
+87% chance it's AI
 Voice      94%
 Visuals    71%
 Metadata   40%

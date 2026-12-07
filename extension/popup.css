@@ -51,21 +51,21 @@ body {
 
 .headline {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   margin-bottom: 14px;
 }
 
-#overall {
-  font-size: 40px;
+#verdict {
+  font-size: 28px;
   font-weight: 700;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
 }
 
-#verdict {
+#overall {
   font-size: 15px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .likely_ai {

@@ -2,9 +2,9 @@
 
 const RECORD_SECONDS = 20;
 const VERDICT_TEXT = {
-  likely_ai: "likely AI",
-  unsure: "unsure",
-  likely_human: "likely human",
+  likely_ai: "Likely AI",
+  unsure: "Unsure",
+  likely_human: "Likely human",
 };
 
 const el = (id) => document.getElementById(id);
@@ -57,7 +57,9 @@ function showResult(result) {
   el("message").hidden = true;
   el("result").hidden = false;
 
-  el("overall").textContent = `${Math.round(result.overall * 100)}%`;
+  // the number is always the chance of AI, spelled out so it is never read as
+  // the chance of the verdict next to it
+  el("overall").textContent = `${Math.round(result.overall * 100)}% chance it's AI`;
   el("overall").className = result.verdict;
   el("verdict").textContent = VERDICT_TEXT[result.verdict] || result.verdict;
   el("verdict").className = result.verdict;
