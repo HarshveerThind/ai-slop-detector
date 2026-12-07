@@ -125,22 +125,10 @@ def get_client():
     return build("youtube", "v3", developerKey=key)
 
 
-def fetch_metadata(video_id: str) -> dict:
-    """Video and channel fields from the YouTube Data API. Costs 2 quota units."""
-    yt = get_client()
-
-    v = yt.videos().list(
-        part="snippet,statistics,contentDetails,status", id=video_id
-    ).execute()
-    if not v.get("items"):
-        raise ValueError(f"Video not found or not public: {video_id}")
-    item = v["items"][0]
+def video_row(item: dict, channel: dict) -> dict:
+    """One DB row of metadata from a videos.list item and its channels.list item."""
     snip, stats = item["snippet"], item.get("statistics", {})
-
-    channel_id = snip["channelId"]
-    c = yt.channels().list(part="snippet,statistics", id=channel_id).execute()
-    ch = c["items"][0] if c.get("items") else {}
-    ch_stats = ch.get("statistics", {})
+    ch_stats = channel.get("statistics", {})
 
     # best thumbnail available
     thumbs = snip.get("thumbnails", {})
@@ -151,7 +139,7 @@ def fetch_metadata(video_id: str) -> dict:
     )
 
     return {
-        "video_id": video_id,
+        "video_id": item["id"],
         "title": snip.get("title"),
         "description": snip.get("description"),
         "tags": json.dumps(snip.get("tags", [])),
@@ -161,14 +149,44 @@ def fetch_metadata(video_id: str) -> dict:
         "comment_count": to_int(stats.get("commentCount")),
         "published_at": snip.get("publishedAt"),
         "disclosure_flag": 1 if item.get("status", {}).get("containsSyntheticMedia") else 0,
-        "channel_id": channel_id,
+        "channel_id": snip["channelId"],
         "channel_title": snip.get("channelTitle"),
-        "channel_created_at": ch.get("snippet", {}).get("publishedAt"),
+        "channel_created_at": channel.get("snippet", {}).get("publishedAt"),
         "channel_video_count": to_int(ch_stats.get("videoCount")),
         "channel_subs": None if ch_stats.get("hiddenSubscriberCount")
                         else to_int(ch_stats.get("subscriberCount")),
-        "_thumb_url": thumb_url,   # used below, not stored
+        "_thumb_url": thumb_url,   # used for the download, not stored
     }
+
+
+def fetch_metadata(video_id: str) -> dict:
+    """Video and channel fields from the YouTube Data API. Costs 2 quota units."""
+    rows = fetch_metadata_batch([video_id])
+    if video_id not in rows:
+        raise ValueError(f"Video not found or not public: {video_id}")
+    return rows[video_id]
+
+
+def fetch_metadata_batch(video_ids: list[str], yt=None) -> dict:
+    """Metadata rows for many videos, keyed by video ID. Videos that are gone or
+    private are left out. Costs 1 quota unit per 50 videos plus 1 per 50 channels."""
+    yt = yt or get_client()
+    items = []
+    for i in range(0, len(video_ids), 50):
+        items += yt.videos().list(
+            part="snippet,statistics,contentDetails,status", id=",".join(video_ids[i:i + 50])
+        ).execute().get("items", [])
+
+    channel_ids = sorted({item["snippet"]["channelId"] for item in items})
+    channels = {}
+    for i in range(0, len(channel_ids), 50):
+        for ch in yt.channels().list(
+            part="snippet,statistics", id=",".join(channel_ids[i:i + 50])
+        ).execute().get("items", []):
+            channels[ch["id"]] = ch
+
+    return {item["id"]: video_row(item, channels.get(item["snippet"]["channelId"], {}))
+            for item in items}
 
 
 def fetch_images(video_id: str, thumb_url: str | None, out_dir: Path | None = None) -> dict:
@@ -239,10 +257,15 @@ def fetch_audio(video_id: str, duration_seconds: int) -> str:
 
 def collect_video(video_id: str) -> dict:
     """Everything raw for one video. No labels. Reused by the API later."""
-    row = fetch_metadata(video_id)
+    return collect_media(fetch_metadata(video_id))
+
+
+def collect_media(row: dict) -> dict:
+    """Adds the images and the audio clip to a metadata row from fetch_metadata."""
+    row = dict(row)
     thumb_url = row.pop("_thumb_url")
-    row.update(fetch_images(video_id, thumb_url))
-    row["audio_path"] = fetch_audio(video_id, row["duration_seconds"])
+    row.update(fetch_images(row["video_id"], thumb_url))
+    row["audio_path"] = fetch_audio(row["video_id"], row["duration_seconds"])
     return row
 
 
@@ -270,6 +293,18 @@ def print_counts(conn) -> None:
         print("  real videos are at the cap, add AI ones from here")
     if ai >= TARGET_AI:
         print("  AI videos are at the cap, add real ones from here")
+
+
+def insert_row(conn, row: dict, labels: dict, source: str) -> None:
+    """Stores one collected row with its labels and where the labels came from,
+    then gives it its train or test split."""
+    row = {**row, **labels, "source": source,
+           "collected_at": datetime.now(timezone.utc).isoformat()}
+    columns = ", ".join(row)
+    placeholders = ", ".join(f":{k}" for k in row)
+    conn.execute(f"INSERT INTO videos ({columns}) VALUES ({placeholders})", row)
+    conn.commit()
+    assign_splits(conn)
 
 
 def add_video(url: str, ai_voice: int, ai_visuals: int, ai_thumbnail: int) -> None:
@@ -310,17 +345,8 @@ def add_video(url: str, ai_voice: int, ai_visuals: int, ai_thumbnail: int) -> No
             print(f"  FAILED, skipped: {e}")
             return
 
-        row["ai_voice"] = ai_voice
-        row["ai_visuals"] = ai_visuals
-        row["ai_thumbnail"] = ai_thumbnail
-        row["label"] = label
-        row["collected_at"] = datetime.now(timezone.utc).isoformat()
-
-        columns = ", ".join(row)
-        placeholders = ", ".join(f":{k}" for k in row)
-        conn.execute(f"INSERT INTO videos ({columns}) VALUES ({placeholders})", row)
-        conn.commit()
-        assign_splits(conn)
+        insert_row(conn, row, {"ai_voice": ai_voice, "ai_visuals": ai_visuals,
+                               "ai_thumbnail": ai_thumbnail, "label": label}, "hand")
 
         count = conn.execute(
             "SELECT COUNT(*) FROM videos WHERE channel_id = ?", (row["channel_id"],)

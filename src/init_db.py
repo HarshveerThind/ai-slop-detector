@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS videos (
     label                INTEGER CHECK (label IN (0, 1)),        -- ai_voice OR ai_visuals
 
     -- bookkeeping
+    source               TEXT,       -- where the labels came from: hand, slop_shorts, yt8m_real
     split                TEXT CHECK (split IN ('train', 'test')),
     collected_at         TEXT        -- when the collector fetched this row
 );
@@ -57,7 +58,11 @@ CREATE TABLE IF NOT EXISTS videos (
 # CREATE TABLE IF NOT EXISTS skips old tables, so these get added by hand.
 NEW_COLUMNS = [
     ("ai_thumbnail", "INTEGER CHECK (ai_thumbnail IN (0, 1))"),
+    ("source", "TEXT"),
 ]
+
+# rows from before the source column existed were all labeled by hand
+BACKFILL = {"source": "UPDATE videos SET source = 'hand' WHERE source IS NULL"}
 
 
 def init_db(db_path: Path = DB_PATH, quiet: bool = False) -> None:
@@ -69,6 +74,8 @@ def init_db(db_path: Path = DB_PATH, quiet: bool = False) -> None:
         for name, definition in NEW_COLUMNS:
             if name not in existing:
                 conn.execute(f"ALTER TABLE videos ADD COLUMN {name} {definition}")
+                if name in BACKFILL:
+                    conn.execute(BACKFILL[name])
         conn.commit()
     finally:
         conn.close()
