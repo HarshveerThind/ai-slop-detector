@@ -24,13 +24,13 @@ from config import (
     CLIP_MODEL, CLIP_PRETRAINED, MODEL_DIR, RANDOM_SEED, REPORT_DIR, VOICE_MODEL,
 )
 from features import (
-    EMBEDDING_COLUMNS, FRAME_COLUMNS, METADATA_FEATURES, build_visual_cache,
-    build_voice_cache, load_train_rows, metadata_features, parse_time, stack_inputs,
+    FRAME_COLUMNS, METADATA_FEATURES, build_voice_cache, load_train_rows,
+    metadata_features, parse_time, stack_inputs, stored_path, visual_score,
 )
 
 N_FOLDS = 5
-VISUAL_C_VALUES = [0.1, 1, 10]
 UNSURE_MARGIN = 0.15
+VISUAL_PROBE = "visual_probe.joblib"   # trained by visual_probe.py
 STACK_FULL = ["metadata", "visuals", "voice"]
 STACK_NO_VOICE = ["metadata", "visuals"]
 
@@ -41,10 +41,6 @@ def new_metadata_model() -> LGBMClassifier:
         subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
         class_weight="balanced", random_state=RANDOM_SEED, verbose=-1,
     )
-
-
-def new_visual_model(c: float) -> LogisticRegression:
-    return LogisticRegression(class_weight="balanced", max_iter=2000, C=c)
 
 
 # ---------- metrics, also used by evaluate.py ----------
@@ -111,18 +107,7 @@ def out_of_fold(new_model, X: pd.DataFrame, y: np.ndarray, folds: list, usable=N
     return scores
 
 
-def select_visual_c(X: pd.DataFrame, y: np.ndarray, folds: list, usable: np.ndarray):
-    """Picks C by grouped CV ROC AUC. Returns (best C, its OOF scores, AUC per C)."""
-    best_c, best_scores, by_c = None, None, {}
-    for c in VISUAL_C_VALUES:
-        scores = out_of_fold(lambda: new_visual_model(c), X, y, folds, usable)
-        by_c[c] = float(roc_auc_score(y[usable], scores[usable]))
-        if best_c is None or by_c[c] > by_c[best_c]:
-            best_c, best_scores = c, scores
-    return best_c, best_scores, by_c
-
-
-def load_training_frame() -> pd.DataFrame:
+def load_training_frame(probe) -> pd.DataFrame:
     rows = load_train_rows()
     features = pd.DataFrame(
         [metadata_features(r, parse_time(r["collected_at"])) for r in rows]
@@ -132,13 +117,16 @@ def load_training_frame() -> pd.DataFrame:
          "ai_voice", "ai_visuals", "ai_thumbnail", "disclosure_flag"]
     ].rename(columns={"disclosure_flag": "raw_disclosure"})
     frame = pd.concat([base, features], axis=1)
-    frame = frame.merge(build_visual_cache(), on="video_id", how="left")
+    # the probe never saw these videos, so its scores are already honest
+    frame["visuals"] = [visual_score([stored_path(r[c]) for c in FRAME_COLUMNS], probe)
+                        for r in rows]
     voice = build_voice_cache(VOICE_MODEL["model_id"], VOICE_MODEL["fake_label"])
     return frame.merge(voice, on="video_id", how="left")
 
 
 def main() -> None:
-    frame = load_training_frame()
+    probe = joblib.load(MODEL_DIR / VISUAL_PROBE)
+    frame = load_training_frame(probe)
     labels = frame["label"].to_numpy()
     visual_labels = frame["ai_visuals"].to_numpy()
     print(f"{len(frame)} train rows from {frame['channel_id'].nunique()} channels, "
@@ -146,26 +134,15 @@ def main() -> None:
 
     folds = list(GroupKFold(n_splits=N_FOLDS).split(frame, labels, frame["channel_id"]))
 
-    # sub-models, out of fold
+    # metadata is the only sub-model trained on our videos, so it needs out of
+    # fold scores. visuals and voice are pretrained and never saw these videos
     metadata_X = frame[METADATA_FEATURES]
     metadata_oof = out_of_fold(new_metadata_model, metadata_X, labels, folds)
-
-    visual_X = frame[EMBEDDING_COLUMNS]
-    has_embedding = visual_X.notna().all(axis=1).to_numpy()
-    best_c, visual_oof, auc_by_c = select_visual_c(visual_X, visual_labels, folds, has_embedding)
-    print(f"Visuals C by grouped CV AUC {auc_by_c}, using C={best_c}")
-
+    visuals = frame["visuals"].to_numpy(dtype=float)
     voice = frame["voice"].to_numpy(dtype=float)
 
-    # thumbnail comparison, same folds and same C search but no thumbnail in the embedding
-    frames_only = frame[["video_id"]].merge(
-        build_visual_cache("visual_frames", FRAME_COLUMNS), on="video_id", how="left"
-    )[EMBEDDING_COLUMNS]
-    frames_usable = frames_only.notna().all(axis=1).to_numpy()
-    frames_c, frames_oof, _ = select_visual_c(frames_only, visual_labels, folds, frames_usable)
-
     # stackers. NaN sub-scores become the train mean, and those means are saved
-    scores = pd.DataFrame({"metadata": metadata_oof, "visuals": visual_oof, "voice": voice})
+    scores = pd.DataFrame({"metadata": metadata_oof, "visuals": visuals, "voice": voice})
     fill_values = {name: float(scores[name].mean()) for name in STACK_FULL}
     filled = stack_inputs(scores.fillna(fill_values))
 
@@ -178,7 +155,6 @@ def main() -> None:
 
     # refit on all train rows
     metadata_model = new_metadata_model().fit(metadata_X, labels)
-    visual_model = new_visual_model(best_c).fit(visual_X[has_embedding], visual_labels[has_embedding])
     stacker_full = new_stacker().fit(filled[STACK_FULL], labels)
     stacker_no_voice = new_stacker().fit(filled[STACK_NO_VOICE], labels)
 
@@ -186,33 +162,14 @@ def main() -> None:
         "stacker_full vs label": binary_metrics(labels, full_oof, threshold),
         "stacker_no_voice vs label": binary_metrics(labels, no_voice_oof, threshold),
         "metadata vs label": own_threshold_metrics(labels, metadata_oof),
-        "visuals vs ai_visuals": own_threshold_metrics(visual_labels, visual_oof),
+        "visuals vs ai_visuals": own_threshold_metrics(visual_labels, visuals),
         "voice vs ai_voice": own_threshold_metrics(frame["ai_voice"], voice),
     }
     baselines = {
         "disclosure flag vs label": binary_metrics(labels, frame["raw_disclosure"], 0.5),
         "metadata alone vs label": own_threshold_metrics(labels, metadata_oof),
-        "visuals alone vs label": own_threshold_metrics(labels, visual_oof),
+        "visuals alone vs label": own_threshold_metrics(labels, visuals),
         "voice alone vs label": own_threshold_metrics(labels, voice),
-    }
-
-    # did the thumbnail mislead the visuals model? the group that matters is
-    # AI thumbnail on a video whose visuals are not AI
-    thumbnail_only = ((frame["ai_thumbnail"] == 1) & (frame["ai_visuals"] == 0)).to_numpy()
-    fully_real = (frame["label"] == 0).to_numpy()
-    visual_comparison = {
-        "thumbnail_plus_frames": own_threshold_metrics(visual_labels, visual_oof),
-        "frames_only": own_threshold_metrics(visual_labels, frames_oof),
-        "frames_only_best_c": frames_c,
-        "ai_thumbnail_but_real_visuals_rows": int(thumbnail_only.sum()),
-        "mean_score_ai_thumbnail_but_real_visuals": {
-            "thumbnail_plus_frames": float(np.nanmean(visual_oof[thumbnail_only])),
-            "frames_only": float(np.nanmean(frames_oof[thumbnail_only])),
-        },
-        "mean_score_fully_real": {
-            "thumbnail_plus_frames": float(np.nanmean(visual_oof[fully_real])),
-            "frames_only": float(np.nanmean(frames_oof[fully_real])),
-        },
     }
 
     gains = metadata_model.booster_.feature_importance(importance_type="gain")
@@ -227,7 +184,6 @@ def main() -> None:
     # save
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     joblib.dump(metadata_model, MODEL_DIR / "metadata_lgbm.joblib")
-    joblib.dump(visual_model, MODEL_DIR / "visual_lr.joblib")
     joblib.dump(stacker_full, MODEL_DIR / "stacker_full.joblib")
     joblib.dump(stacker_no_voice, MODEL_DIR / "stacker_no_voice.joblib")
 
@@ -237,6 +193,8 @@ def main() -> None:
         "METADATA_FEATURES": METADATA_FEATURES,
         "clip_model": CLIP_MODEL,
         "clip_pretrained": CLIP_PRETRAINED,
+        "visual_model": VISUAL_PROBE,
+        "visual_images": FRAME_COLUMNS,
         "voice_model_id": VOICE_MODEL["model_id"],
         "voice_fake_label": VOICE_MODEL["fake_label"],
         "stack_full": STACK_FULL,
@@ -249,14 +207,13 @@ def main() -> None:
             "visuals": metrics["visuals vs ai_visuals"]["threshold"],
             "voice": metrics["voice vs ai_voice"]["threshold"],
         },
-        "visual_c": best_c,
         "training_rows": {
             "total": len(frame),
             "channels": int(frame["channel_id"].nunique()),
             "label_positive": int(labels.sum()),
             "ai_visuals_positive": int(visual_labels.sum()),
             "ai_voice_positive": int(frame["ai_voice"].sum()),
-            "with_embedding": int(has_embedding.sum()),
+            "with_visuals": int(np.sum(~np.isnan(visuals))),
             "with_voice": int(np.sum(~np.isnan(voice))),
         },
     }, indent=2))
@@ -266,10 +223,8 @@ def main() -> None:
         "model_version": model_version,
         "threshold": threshold,
         "unsure_band": unsure_band,
-        "visual_auc_by_c": {str(k): v for k, v in auc_by_c.items()},
         "metrics": metrics,
         "baselines": baselines,
-        "visual_comparison": visual_comparison,
         "stacker_weights": stacker_weights,
         "feature_importance_gain": dict(importances),
     }, indent=2))
@@ -279,11 +234,6 @@ def main() -> None:
     print_metrics_table(metrics)
     print("\nBaselines against label")
     print_metrics_table(baselines)
-    print("\nVisuals, thumbnail plus frames vs frames only")
-    print_metrics_table({k: visual_comparison[k] for k in ("thumbnail_plus_frames", "frames_only")})
-    print(f"  mean score on AI thumbnail but real visuals: "
-          f"{visual_comparison['mean_score_ai_thumbnail_but_real_visuals']}")
-    print(f"  mean score on fully real videos: {visual_comparison['mean_score_fully_real']}")
     print(f"\nStacker weights {stacker_weights}")
     print("\nTop 10 metadata features by gain")
     for name, gain in importances[:10]:
