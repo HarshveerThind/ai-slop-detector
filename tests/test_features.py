@@ -132,6 +132,33 @@ def test_voice_windows_cut_into_five_seconds_and_drop_tiny_tail():
     assert len(voice_windows(audio)) == 1      # never drop the only window
 
 
+def test_visual_score_averages_the_frames_it_can_read(tmp_path, monkeypatch):
+    from PIL import Image
+
+    import features
+
+    class Probe:
+        def predict_proba(self, embeddings):
+            assert list(embeddings.columns) == features.EMBEDDING_COLUMNS
+            p = embeddings["e0"].to_numpy()
+            return np.column_stack([1 - p, p])
+
+    # fake embeddings whose first number is the frame's red value, as a fraction
+    monkeypatch.setattr(features, "embed_images", lambda images: np.array(
+        [[image.getpixel((0, 0))[0] / 255] + [0] * (features.EMBEDDING_SIZE - 1) for image in images]
+    ))
+    paths = []
+    for i, red in enumerate((51, 153)):
+        paths.append(tmp_path / f"{i}.jpg")
+        Image.new("RGB", (8, 8), (red, 0, 0)).save(paths[-1], format="PNG")
+    broken = tmp_path / "broken.jpg"
+    broken.write_bytes(b"not an image")
+
+    score = features.visual_score([paths[0], None, broken, tmp_path / "missing.jpg", paths[1]], Probe())
+    assert score == pytest.approx((0.2 + 0.6) / 2)
+    assert math.isnan(features.visual_score([None, broken], Probe()))
+
+
 def test_voice_score_missing_or_silent_is_nan(tmp_path):
     import soundfile as sf
 

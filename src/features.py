@@ -1,7 +1,7 @@
 """The feature code. Training and serving both use these functions, so a feature
 can never mean one thing in training and another in the API.
 
-Build the caches used for training, from the repo root:
+Build the voice score cache used for training, from the repo root:
     python src/features.py
 """
 
@@ -30,7 +30,6 @@ SILENCE_PEAK = 1e-4
 STACK_CLIP = 1e-4        # keeps logits finite when a sub-score is exactly 0 or 1
 
 FRAME_COLUMNS = ["frame1_path", "frame2_path", "frame3_path"]
-IMAGE_COLUMNS = ["thumb_path"] + FRAME_COLUMNS
 
 METADATA_FEATURES = [
     "title_len", "title_word_count", "title_caps_ratio", "title_exclaim",
@@ -239,38 +238,16 @@ def embed_images(images: list, batch_size: int = 256) -> np.ndarray:
     return np.concatenate(out) if out else np.empty((0, EMBEDDING_SIZE), dtype=np.float32)
 
 
-def image_embedding(paths: list[Path]) -> np.ndarray:
-    """Encodes every image that exists, L2 normalizes each, averages, normalizes
-    again. All NaN when there is no usable image."""
-    images = load_images(paths)
-    if not images:
-        return np.full(EMBEDDING_SIZE, np.nan, dtype=np.float32)
-    mean = embed_images(images).mean(axis=0)
-    return (mean / np.linalg.norm(mean)).astype(np.float32)
-
-
-def build_visual_cache(cache_name: str = "visual",
-                       image_columns: list[str] = IMAGE_COLUMNS) -> pd.DataFrame:
-    """Writes data/features/<cache_name>.parquet for the train split. Only
-    computes rows missing from the cache."""
-    path = FEATURE_DIR / f"{cache_name}.parquet"
-    cached = pd.read_parquet(path) if path.exists() else None
-    done = set(cached["video_id"]) if cached is not None else set()
-
-    new = []
-    for row in load_train_rows():
-        if row["video_id"] not in done:
-            paths = [stored_path(row[c]) for c in image_columns]
-            new.append([row["video_id"], *image_embedding(paths)])
-
-    if new or cached is None:
-        frame = pd.DataFrame(new, columns=["video_id"] + EMBEDDING_COLUMNS)
-        if cached is not None:
-            frame = pd.concat([cached, frame], ignore_index=True)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        frame.to_parquet(path, index=False)
-        return frame
-    return cached
+def visual_score(frame_paths: list[Path], probe) -> float:
+    """Mean AI probability of the video's frames, from the probe trained by
+    visual_probe.py. The thumbnail is left out on purpose: real thumbnails are
+    edited so heavily that the probe cannot tell them from AI. NaN when no frame
+    can be read."""
+    frames = load_images(frame_paths)
+    if not frames:
+        return NAN
+    embeddings = pd.DataFrame(embed_images(frames), columns=EMBEDDING_COLUMNS)
+    return float(probe.predict_proba(embeddings)[:, 1].mean())
 
 
 # ---------- voice ----------
@@ -345,7 +322,7 @@ def build_voice_cache(model_id: str, fake_label: str) -> pd.DataFrame:
 
 
 if __name__ == "__main__":
-    visual = build_visual_cache()
-    print(f"visual cache {visual.shape}")
-    frames_only = build_visual_cache("visual_frames", FRAME_COLUMNS)
-    print(f"frames only visual cache {frames_only.shape}")
+    from config import VOICE_MODEL
+
+    voice = build_voice_cache(VOICE_MODEL["model_id"], VOICE_MODEL["fake_label"])
+    print(f"voice cache {voice.shape}")
