@@ -327,7 +327,21 @@ def select() -> None:
 # ---------- collect ----------
 
 STOP_AFTER_FAILURES = 25     # in a row, usually means YouTube is blocking downloads
-WORKERS = 3
+WORKERS = 2
+PAUSE_SECONDS = (2.0, 5.0)   # wait before each download, so YouTube does not block us
+MAX_TRIES = 2                # a video that fails in this many runs is skipped for good
+
+
+def paced_collect(row: dict) -> dict:
+    time.sleep(random.uniform(*PAUSE_SECONDS))
+    return collect_media(row)
+
+
+def load_failures() -> dict:
+    """Video ID to the number of runs it failed in. While YouTube is blocking,
+    live videos fail too, so one failure is not enough to give up on a video."""
+    failures = load("failures.json") or {}
+    return {k: int(v) for k, v in failures.items()}
 
 
 def collect() -> None:
@@ -335,47 +349,46 @@ def collect() -> None:
     if not selected:
         print("Run select first")
         return
-    failed = set(load("failed.json") or [])
+    failures = load_failures()
     init_db(quiet=True)
     conn = sqlite3.connect(DB_PATH)
     have = {r[0] for r in conn.execute("SELECT video_id FROM videos")}
-    todo = [s for s in selected if s["row"]["video_id"] not in have | failed]
-    print(f"{len(selected)} selected, {len(selected) - len(todo)} done or failed before, "
+    todo = [s for s in selected if s["row"]["video_id"] not in have
+            and failures.get(s["row"]["video_id"], 0) < MAX_TRIES]
+    print(f"{len(selected)} selected, {len(selected) - len(todo)} done or given up on, "
           f"{len(todo)} to collect")
 
-    added, in_a_row, started = 0, 0, time.time()
+    added, failed, in_a_row, started = 0, 0, 0, time.time()
     try:
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             for i in range(0, len(todo), 50):
                 batch = todo[i:i + 50]
                 # metadata from discover, so this step needs no API quota. The
                 # model features do not depend on when it was fetched
-                jobs = [(s, pool.submit(collect_media, s["row"])) for s in batch]
+                jobs = [(s, pool.submit(paced_collect, s["row"])) for s in batch]
                 for s, job in jobs:
+                    video_id = s["row"]["video_id"]
                     try:
                         row = job.result()
                     except Exception as error:
-                        failed.add(s["row"]["video_id"])
+                        failures[video_id] = failures.get(video_id, 0) + 1
+                        failed += 1
                         in_a_row += 1
-                        print(f"  {s['row']['video_id']} failed: {str(error)[:120]}")
+                        print(f"  {video_id} failed: {str(error)[:120]}")
                         continue
                     in_a_row = 0
                     insert_row(conn, row, LABELS[s["source"]], s["source"])
                     added += 1
-                save("failed.json", sorted(failed))
+                save("failures.json", failures)
                 rate = added / max(time.time() - started, 1) * 3600
                 print(f"{i + len(batch)}/{len(todo)} looked at, {added} added, "
-                      f"{len(failed)} failed, {rate:.0f} per hour", flush=True)
+                      f"{failed} failed, {rate:.0f} per hour", flush=True)
                 if in_a_row >= STOP_AFTER_FAILURES:
                     print(f"{in_a_row} failures in a row, YouTube is probably blocking "
                           "downloads. Wait a few hours and run collect again.")
                     return
-    except Exception as error:
-        if not quota_exceeded(error):
-            raise
-        print("The YouTube API quota for today is used up. Run collect again tomorrow.")
     finally:
-        save("failed.json", sorted(failed))
+        save("failures.json", failures)
         conn.close()
 
 

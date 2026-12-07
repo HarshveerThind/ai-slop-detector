@@ -85,3 +85,53 @@ def test_match_channels_without_size_takes_equal_counts_from_each_side():
     ai_pick, real_pick = bc.match_channels(ai, real, random.Random(0), by_size=False)
     assert len(ai_pick) == len(real_pick) == 4
     assert len(set(ai_pick)) == 4 and set(real_pick) == set(real)
+
+
+def test_collect_counts_failures_per_run_and_gives_up_after_max_tries(tmp_path, monkeypatch):
+    import sqlite3
+
+    from init_db import init_db
+
+    db = tmp_path / "v.db"
+    monkeypatch.setattr(bc, "BULK_DIR", tmp_path)
+    monkeypatch.setattr(bc, "DB_PATH", db)
+    monkeypatch.setattr(bc, "init_db", lambda quiet=True: init_db(db, quiet=True))
+    monkeypatch.setattr(bc, "PAUSE_SECONDS", (0, 0))
+
+    def fake_media(row):
+        if row["video_id"].startswith("bad"):
+            raise RuntimeError("This video is not available")
+        return {**row, "audio_path": "a.wav"}
+
+    monkeypatch.setattr(bc, "collect_media", fake_media)
+    rows = [row("good1", "C1"), row("bad1", "C2"), row("good2", "C3")]
+    for r in rows:
+        r.update({"disclosure_flag": 0, "tags": "[]"})
+    bc.save("selected.json", [{"row": r, "source": "yt8m_real", "label": 0} for r in rows])
+
+    bc.collect()
+    conn = sqlite3.connect(db)
+    assert sorted(v for (v,) in conn.execute("SELECT video_id FROM videos")) == ["good1", "good2"]
+    assert conn.execute("SELECT DISTINCT source, label FROM videos").fetchall() == [("yt8m_real", 0)]
+    assert bc.load("failures.json") == {"bad1": 1}
+    bc.collect()          # second run tries bad1 once more
+    assert bc.load("failures.json") == {"bad1": 2}
+    bc.collect()          # third run gives up on it
+    assert bc.load("failures.json") == {"bad1": 2}
+
+
+def test_collect_stops_on_a_long_failure_streak(tmp_path, monkeypatch, capsys):
+    from init_db import init_db
+
+    db = tmp_path / "v.db"
+    monkeypatch.setattr(bc, "BULK_DIR", tmp_path)
+    monkeypatch.setattr(bc, "DB_PATH", db)
+    monkeypatch.setattr(bc, "init_db", lambda quiet=True: init_db(db, quiet=True))
+    monkeypatch.setattr(bc, "PAUSE_SECONDS", (0, 0))
+    monkeypatch.setattr(bc, "STOP_AFTER_FAILURES", 3)
+    monkeypatch.setattr(bc, "collect_media", lambda r: (_ for _ in ()).throw(RuntimeError("not a bot")))
+    rows = [row(f"v{i:03d}", f"C{i}") for i in range(120)]
+    bc.save("selected.json", [{"row": r, "source": "slop_shorts", "label": 1} for r in rows])
+    bc.collect()
+    assert "blocking" in capsys.readouterr().out
+    assert len(bc.load("failures.json")) == 50       # stopped after the first batch
