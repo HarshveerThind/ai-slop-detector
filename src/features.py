@@ -27,6 +27,7 @@ EMBEDDING_COLUMNS = [f"e{i}" for i in range(EMBEDDING_SIZE)]
 VOICE_WINDOW_SECONDS = 5
 MIN_WINDOW_SECONDS = 1   # a shorter tail than this is not worth scoring
 SILENCE_PEAK = 1e-4
+VOICE_LAYERS = (6, 12, 18, 24)   # hidden layers of the voice model the voice probe reads
 STACK_CLIP = 1e-4        # keeps logits finite when a sub-score is exactly 0 or 1
 
 FRAME_COLUMNS = ["frame1_path", "frame2_path", "frame3_path"]
@@ -272,17 +273,50 @@ def voice_windows(audio: np.ndarray) -> list[np.ndarray]:
     return windows
 
 
-def voice_score(wav_path: Path, model_id: str, fake_label: str) -> float:
-    """Mean probability of the fake label over 5 second windows. NaN if the file
-    is missing or silent."""
+def load_voice_audio(wav_path: Path | None) -> np.ndarray | None:
+    """The 16 kHz mono clip, or None if the file is missing or silent."""
     import soundfile as sf
 
     if wav_path is None or not Path(wav_path).is_file():
-        return NAN
+        return None
     audio, rate = sf.read(str(wav_path), dtype="float32", always_2d=False)
     if rate != SAMPLE_RATE:
         raise ValueError(f"{wav_path} is {rate} Hz, expected {SAMPLE_RATE}")
     if audio.size == 0 or np.abs(audio).max() < SILENCE_PEAK:
+        return None
+    return audio
+
+
+def window_embeddings(windows: list[np.ndarray], model_id: str) -> np.ndarray:
+    """For each window, the voice model's hidden states at VOICE_LAYERS, each
+    averaged over time and put side by side. Used by the voice probe."""
+    import torch
+
+    pipe = _load_voice_pipeline(model_id)
+    model, extractor = pipe.model, pipe.feature_extractor
+    out = []
+    with torch.inference_mode():
+        for window in windows:
+            inputs = extractor(window, sampling_rate=SAMPLE_RATE, return_tensors="pt").to(model.device)
+            hidden = model(**inputs, output_hidden_states=True).hidden_states
+            out.append(torch.cat([hidden[i][0].mean(0) for i in VOICE_LAYERS]).float().cpu().numpy())
+    return np.stack(out)
+
+
+def voice_probe_score(wav_path: Path | None, probe, model_id: str) -> float:
+    """Mean probe probability over 5 second windows. NaN if missing or silent."""
+    audio = load_voice_audio(wav_path)
+    if audio is None:
+        return NAN
+    embeddings = window_embeddings(voice_windows(audio), model_id)
+    return float(probe.predict_proba(embeddings)[:, 1].mean())
+
+
+def voice_score(wav_path: Path, model_id: str, fake_label: str) -> float:
+    """Mean probability of the fake label over 5 second windows. NaN if the file
+    is missing or silent."""
+    audio = load_voice_audio(wav_path)
+    if audio is None:
         return NAN
 
     pipe = _load_voice_pipeline(model_id)

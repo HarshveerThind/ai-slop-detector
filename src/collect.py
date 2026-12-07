@@ -216,10 +216,12 @@ def fetch_images(video_id: str, thumb_url: str | None, out_dir: Path | None = No
     return paths
 
 
-def fetch_audio(video_id: str, duration_seconds: int) -> str:
-    """30 second clip, saved as 16 kHz mono WAV."""
-    AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-    out = AUDIO_DIR / f"{video_id}.wav"
+def fetch_audio(video_id: str, duration_seconds: int, out_dir: Path | None = None) -> str:
+    """30 second clip, saved as 16 kHz mono WAV. With out_dir it goes there and
+    the path returned is absolute, like fetch_images."""
+    audio_dir = Path(out_dir) if out_dir else AUDIO_DIR
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    out = audio_dir / f"{video_id}.wav"
 
     # long videos, skip the intro. short ones, start at 0
     start = CLIP_START if duration_seconds >= CLIP_START + CLIP_SECONDS else 0
@@ -252,7 +254,7 @@ def fetch_audio(video_id: str, duration_seconds: int) -> str:
         # step 2, ffmpeg converts to the format the voice detector wants
         to_wav16k(files[0], out, max_seconds=CLIP_SECONDS)
 
-    return rel(out)
+    return str(out.resolve()) if out_dir else rel(out)
 
 
 def collect_video(video_id: str) -> dict:
