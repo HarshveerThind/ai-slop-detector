@@ -21,9 +21,9 @@ flowchart TD
     B -- yes --> H[Popup shows the result]
     B -- no --> C[Content script records 20 s<br/>of the audio already playing]
     C --> D[Background worker sends<br/>video ID and clip to POST /score]
-    D --> E[Backend fetches metadata and<br/>4 images with the collector code]
+    D --> E[Backend fetches metadata and<br/>3 auto frames with the collector code]
     E --> F1[Voice: pretrained detector on the clip]
-    E --> F2[Visuals: CLIP embeddings into logistic regression]
+    E --> F2[Visuals: CLIP probe trained on<br/>public AI and real images]
     E --> F3[Metadata: LightGBM on engineered features]
     F1 --> G[Stacking logistic regression]
     F2 --> G
@@ -37,9 +37,14 @@ The audio comes from the browser because YouTube blocks yt-dlp from cloud IPs. T
 ## How the scores work
 
 - **Voice** is a pretrained synthetic speech detector, [Gustking/wav2vec2-large-xlsr-deepfake-audio-classification](https://huggingface.co/Gustking/wav2vec2-large-xlsr-deepfake-audio-classification). The clip is cut into 5 second windows and the fake probabilities are averaged. It was picked by comparing 4 candidates in `src/eval_voice.py`.
-- **Visuals** embeds the custom thumbnail and 3 auto generated frames with CLIP (ViT-B-32), averages them, and runs a logistic regression trained on `ai_visuals`.
+- **Visuals** embeds each of the video's 3 auto generated frames with CLIP (ViT-B-32), scores each with a logistic regression, and averages the scores. The thumbnail is left out, because real thumbnails are edited so heavily that they look AI generated. The logistic regression is trained in `src/visual_probe.py` on about 105,000 public images, not on our videos:
+  - AI images from 228 image generators, including Midjourney, DALL-E, Imagen, Firefly, FLUX and Ideogram
+  - frames from 9 AI video generators, including Veo 3.1, Kling, Sora 2, Hailuo, Seedance, Wan and Vidu
+  - real photos, and real frames and thumbnails from YouTube videos uploaded before AI video tools existed
+
+  Every training image is cropped, letterboxed and JPEG compressed to look like YouTube's frames. It catches generators it was never trained on with AUC 0.96 to 0.99.
 - **Metadata** is a LightGBM model on 25 features from the title, description, tags, engagement and channel stats, trained on `label`. All of them are defined in `src/features.py`.
-- **Overall** is a logistic regression over the logits of the three sub-scores, trained on out of fold scores. A second one without voice is used when audio could not be recorded.
+- **Overall** is a logistic regression over the logits of the three sub-scores. Metadata goes in as out of fold scores. Voice and visuals come from pretrained models that never saw our videos, so they go in as they are. A second stacker without voice is used when audio could not be recorded.
 
 Training and serving share the same feature code in `src/features.py`, and `src/evaluate.py` scores through the same `score_row` function the API uses.
 
@@ -51,17 +56,21 @@ Trained on 82 videos from 19 channels. Test set is 10 videos from 2 channels. Tr
 
 | Model | Target | CV AUC | CV AP | CV precision | CV recall | CV F1 | Test AUC | Test AP | Test precision | Test recall | Test F1 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Stacker, full | label | 0.694 | 0.466 | 0.595 | 0.833 | 0.694 | 1.000 | 1.000 | 0.714 | 1.000 | 0.833 |
-| Stacker, no voice | label | 0.703 | 0.465 | 0.568 | 0.833 | 0.676 | 0.600 | 0.598 | 0.667 | 0.400 | 0.500 |
-| Metadata | label | 0.844 | 0.691 | 0.625 | 1.000 | 0.769 | 1.000 | 1.000 | 0.833 | 1.000 | 0.909 |
-| Visuals | ai_visuals | 0.644 | 0.324 | 0.322 | 0.950 | 0.481 | n/a | n/a | 0 | 0 | 0 |
+| Stacker, full | label | 0.806 | 0.616 | 0.636 | 0.667 | 0.651 | 1.000 | 1.000 | 1.000 | 0.200 | 0.333 |
+| Stacker, no voice | label | 0.676 | 0.456 | 0.500 | 0.571 | 0.533 | 1.000 | 1.000 | 0 | 0 | 0 |
+| Metadata | label | 0.878 | 0.799 | 0.789 | 0.714 | 0.750 | 1.000 | 1.000 | 0 | 0 | 0 |
+| Visuals | ai_visuals | 0.814 | 0.614 | 0.833 | 0.455 | 0.588 | n/a | n/a | 0 | 0 | 0 |
 | Voice | ai_voice | 0.884 | 0.701 | 0.696 | 0.762 | 0.727 | 0.960 | 0.967 | 1.000 | 0.800 | 0.889 |
+
+For Visuals and Voice, the CV columns are their scores on the train split, which they were never trained on. Precision, recall and F1 use thresholds fixed during training.
 
 **These numbers are provisional, do not read much into them yet.**
 
 - The dataset is 92 of the planned 400 videos.
-- The test set has 2 channels and no videos with AI visuals, so the test AUC of 1.000 mostly says those two channels are easy, and Visuals cannot be measured at all.
-- The metadata model leans on channel size. `subs_per_video` alone reaches 0.932 AUC on train because the real videos are mostly from large creators and the AI ones from small channels. Expect small real creators to be over flagged until the data has real videos from small channels and AI videos from large ones.
+- `ai_visuals` means the video is mainly AI footage. AI tutorial channels with a real presenter showing AI clips are labeled 0. The train split has only 11 videos with AI visuals, from 3 channels.
+- The test set has 2 channels and no videos with AI visuals, so Visuals cannot be measured there at all. The overall score ranks every test video correctly (AUC 1.000), but the AI channel there has an AI voice over normal looking footage, and only 1 of its 5 videos is above the threshold.
+- The metadata model leans on channel size. `log_channel_subs` has most of the feature importance because the real videos are mostly from large creators and the AI ones from small channels. Expect small real creators to be over flagged until the data has real videos from small channels and AI videos from large ones.
+- Visuals flags clean flat animation, such as Kurzgesagt, as AI.
 
 ## Run locally
 
@@ -100,10 +109,23 @@ python src/collect.py stats
 ## Retrain
 
 ```powershell
-python src/features.py     # only computes videos missing from the caches
+python src/features.py     # only computes videos missing from the voice cache
 python src/eval_voice.py   # optional, compares the voice detectors again
 python src/train.py        # writes models/ and reports/cv_metrics.json
 python src/evaluate.py     # scores the test split, reports/test_metrics.json
 ```
 
 Only `evaluate.py` reads the test split. Do not tune anything based on its output. A retrain gets a new model version, which invalidates the score cache.
+
+The visuals probe does not need retraining when you add videos. To rebuild it from scratch, about 45 GB of downloads that are deleted as they are processed, leaving about 300 MB in `data/external`:
+
+```powershell
+python src/visual_probe.py build   # download, make look like YouTube images, embed
+python src/visual_probe.py train   # writes models/visual_probe.joblib and reports/visual_probe_eval.json
+```
+
+## Data credits
+
+- [Community Forensics](https://huggingface.co/datasets/OwensLab/CommunityForensics) (Park and Owens, CVPR 2025). The commercial-model images are CC BY 4.0. [Community Forensics-Small](https://huggingface.co/datasets/OwensLab/CommunityForensics-Small) is CC BY-NC-SA 4.0, for non-commercial use, so this project is non-commercial.
+- [GraftSet-Video](https://huggingface.co/datasets/simuler/GraftSet-Video), Apache-2.0.
+- [YouTube-8M](https://research.google.com/youtube8m/) (Google), used for the IDs of real YouTube videos uploaded from 2016 to 2018.
