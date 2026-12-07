@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from collect import (
-    MAX_PER_CHANNEL, collect_media, fetch_metadata_batch, get_client, insert_row,
+    API_RETRIES, MAX_PER_CHANNEL, collect_media, fetch_metadata_batch, get_client, insert_row,
 )
 from config import DATA_DIR, RANDOM_SEED
 from features import AI_TERMS_PATTERN, parse_time
@@ -142,7 +142,7 @@ def recent_upload_ids(yt, channel_id: str) -> list[str]:
         items = yt.playlistItems().list(
             part="contentDetails", playlistId=uploads_playlist(channel_id),
             maxResults=RECENT_UPLOADS,
-        ).execute().get("items", [])
+        ).execute(num_retries=API_RETRIES).get("items", [])
     except Exception:          # channels with no uploads playlist answer 404
         return []
     return [item["contentDetails"]["videoId"] for item in items]

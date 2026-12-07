@@ -78,7 +78,7 @@ class FakeYouTube:
             def __init__(self, ids):
                 self.ids = ids
 
-            def execute(self):
+            def execute(self, num_retries=0):
                 outer.calls.append((kind, len(self.ids)))
                 return {"items": [pool[i] for i in self.ids if i in pool]}
 

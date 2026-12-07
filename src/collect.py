@@ -51,6 +51,7 @@ AUDIO_DIR = RAW / "audio"
 CLIP_SECONDS = 30
 CLIP_START = 60          # skip intros when the video is long enough
 MAX_PER_CHANNEL = 5
+API_RETRIES = 5          # the API sometimes answers 503, retried with backoff
 TARGET_REAL = 150        # label = 0
 TARGET_AI = 250          # label = 1
 
@@ -175,14 +176,14 @@ def fetch_metadata_batch(video_ids: list[str], yt=None) -> dict:
     for i in range(0, len(video_ids), 50):
         items += yt.videos().list(
             part="snippet,statistics,contentDetails,status", id=",".join(video_ids[i:i + 50])
-        ).execute().get("items", [])
+        ).execute(num_retries=API_RETRIES).get("items", [])
 
     channel_ids = sorted({item["snippet"]["channelId"] for item in items})
     channels = {}
     for i in range(0, len(channel_ids), 50):
         for ch in yt.channels().list(
             part="snippet,statistics", id=",".join(channel_ids[i:i + 50])
-        ).execute().get("items", []):
+        ).execute(num_retries=API_RETRIES).get("items", []):
             channels[ch["id"]] = ch
 
     return {item["id"]: video_row(item, channels.get(item["snippet"]["channelId"], {}))
