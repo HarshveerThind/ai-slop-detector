@@ -15,6 +15,8 @@ Data:
 - Real YouTube frames and thumbnails from videos in YouTube-8M (Google, 2016-2018),
   from before AI video tools existed. Without these the model learns "not a
   natural photo" instead of "AI", and flags real thumbnails and gameplay as AI.
+- Frames from AI video generators (Veo 3.1, Kling, Sora 2, Hailuo, Seedance, Wan,
+  Vidu) from GraftSet-Video, Apache-2.0. Image generators alone missed AI video.
 """
 
 import hashlib
@@ -23,7 +25,9 @@ import json
 import re
 import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -59,6 +63,12 @@ YT8M_LOOKUP_URL = "http://data.yt8m.org/2/j/i/{}/{}.js"
 YT8M_FILES = ["trainAa", "trainBk", "trainCw", "trainDf", "trainEp",
               "trainFz", "trainGj", "trainHt", "trainJc", "trainKm"]
 MIN_IMAGE_WIDTH = 200   # anything smaller is a placeholder, not a real frame
+
+# AI video, one folder per generator. Every video is 832x480, 81 frames
+VIDEO_REPO = "simuler/GraftSet-Video"
+VIDEO_GENERATORS = ["hailuo", "kling3", "kling_2_5", "seedance2", "seedance_1_5",
+                    "sora2", "veo3_1", "vidu_q2", "wan2_2"]
+VIDEO_FRAME_NUMBERS = [16, 40, 64]   # early, middle and late, like YouTube's 3 frames
 
 EXTERNAL_DIR = DATA_DIR / "external"
 DOWNLOAD_DIR = EXTERNAL_DIR / "download"
@@ -268,12 +278,65 @@ def build_youtube_one(name: str) -> None:
     part.to_parquet(out_path, index=False)
 
 
+def video_frames(path: Path) -> list:
+    """3 frames from one video, read with ffmpeg."""
+    from PIL import Image
+
+    pick = "+".join(f"eq(n\\,{n})" for n in VIDEO_FRAME_NUMBERS)
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-i", str(path), "-vf", f"select={pick}",
+             "-fps_mode", "passthrough", str(Path(tmp) / "%d.png")],
+            capture_output=True,
+        )
+        frames = []
+        for png in sorted(Path(tmp).glob("*.png")):
+            with Image.open(png) as image:
+                frames.append(image.convert("RGB"))
+        return frames
+
+
+def build_video_one(generator: str) -> None:
+    from huggingface_hub import snapshot_download
+
+    out_path = EMBEDDING_DIR / f"graft_{generator}.parquet"
+    if out_path.exists():
+        print(f"video {generator}: already embedded, skipped")
+        return
+    print(f"video {generator}: downloading")
+    folder = Path(snapshot_download(VIDEO_REPO, repo_type="dataset", local_dir=DOWNLOAD_DIR,
+                                    allow_patterns=[f"videos/{generator}/*"]))
+    videos = sorted((folder / "videos" / generator).glob("*.mp4"))
+
+    def prepare(video):
+        rng = np.random.default_rng(int(hashlib.sha1(video.name.encode()).hexdigest(), 16) % 10**9)
+        return [youtube_like(frame, rng) for frame in video_frames(video)]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        per_video = list(pool.map(prepare, videos))
+    images = [image for frames in per_video for image in frames]
+    print(f"video {generator}: {len(videos)} videos, {len(images)} frames")
+
+    part = pd.DataFrame(embed_images(images), columns=EMBEDDING_COLUMNS)
+    part.insert(0, "label", 1)
+    part.insert(1, "model_name", generator)
+    part.insert(2, "subset", "Video")
+    part.insert(3, "real_source", "")
+    part.insert(4, "source_file", f"graftset/{generator}")
+    part.insert(5, "video_id", [v.stem for v, frames in zip(videos, per_video) for _ in frames])
+    EMBEDDING_DIR.mkdir(parents=True, exist_ok=True)
+    part.to_parquet(out_path, index=False)
+    shutil.rmtree(DOWNLOAD_DIR, ignore_errors=True)
+
+
 def build() -> None:
     for repo, filename in SOURCES:
         build_one(repo, filename)
     shutil.rmtree(DOWNLOAD_DIR, ignore_errors=True)
     for name in YT8M_FILES:
         build_youtube_one(name)
+    for generator in VIDEO_GENERATORS:
+        build_video_one(generator)
 
 
 # ---------- train ----------
@@ -284,6 +347,7 @@ def load_external() -> pd.DataFrame:
         sys.exit(f"Run build first, {len(missing)} files are not embedded yet")
     files = [embedding_path(f) for _, f in SOURCES]
     files += [p for name in YT8M_FILES if (p := EMBEDDING_DIR / f"yt8m_{name}.parquet").exists()]
+    files += [p for g in VIDEO_GENERATORS if (p := EMBEDDING_DIR / f"graft_{g}.parquet").exists()]
     return pd.concat([pd.read_parquet(p) for p in files], ignore_index=True)
 
 
@@ -353,10 +417,12 @@ def train() -> None:
               f"against real YouTube images only {vs_youtube:.3f}")
     best_c = max(by_c, key=by_c.get)
 
-    # the question that matters most: does it catch a commercial generator it never saw?
+    # the question that matters most: does it catch a commercial image or video
+    # generator it never saw?
     real_holdout = holdout & (y == 0)
     unseen_commercial = {}
-    for generator in sorted(data.loc[data["subset"] == "Commercial", "model_name"].unique()):
+    named = data["subset"].isin(["Commercial", "Video"])
+    for generator in sorted(data.loc[named, "model_name"].unique()):
         target = (data["model_name"] == generator).to_numpy()
         probe = new_probe(best_c).fit(X[~target & ~real_holdout], y[~target & ~real_holdout])
         scored = target | real_holdout

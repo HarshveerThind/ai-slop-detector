@@ -78,6 +78,17 @@ def test_youtube_images_skips_missing_and_placeholder_images(monkeypatch):
     assert visual_probe.youtube_images("dQw4w9WgXcQ") == []
 
 
+def test_video_frames_takes_three_frames(tmp_path):
+    import subprocess
+
+    video = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc=size=832x480:rate=16:duration=5.0625", "-pix_fmt", "yuv420p",
+                    str(video)], check=True)
+    frames = visual_probe.video_frames(video)
+    assert [frame.size for frame in frames] == [(832, 480)] * 3
+
+
 def test_center_crop_keeps_the_aspect():
     cropped = visual_probe.center_crop(Image.new("RGB", (512, 512)), 16 / 9)
     assert cropped.size == (512, 288)
