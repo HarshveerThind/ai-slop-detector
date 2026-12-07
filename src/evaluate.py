@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from config import REPORT_DIR
-from features import IMAGE_COLUMNS, parse_time, stored_path
+from features import FRAME_COLUMNS, parse_time, stored_path
 from init_db import DB_PATH
 from predict import load_models, score_row
 from train import binary_metrics, print_metrics_table
@@ -44,9 +44,9 @@ def main() -> None:
 
     results = []
     for row in rows:
-        image_paths = [stored_path(row[c]) for c in IMAGE_COLUMNS]
+        frame_paths = [stored_path(row[c]) for c in FRAME_COLUMNS]
         wav_path = stored_path(row["audio_path"])
-        results.append(score_row(row, image_paths, wav_path, parse_time(row["collected_at"])))
+        results.append(score_row(row, frame_paths, wav_path, parse_time(row["collected_at"])))
 
     label = [r["label"] for r in rows]
     overall = as_scores([r["overall"] for r in results])
@@ -57,8 +57,8 @@ def main() -> None:
     # no-voice path: same rows with no audio, what happens when capture fails
     no_voice_results = []
     for row in rows:
-        image_paths = [stored_path(row[c]) for c in IMAGE_COLUMNS]
-        no_voice_results.append(score_row(row, image_paths, None, parse_time(row["collected_at"])))
+        frame_paths = [stored_path(row[c]) for c in FRAME_COLUMNS]
+        no_voice_results.append(score_row(row, frame_paths, None, parse_time(row["collected_at"])))
     no_voice = as_scores([r["overall"] for r in no_voice_results])
 
     metrics = {

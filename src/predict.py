@@ -14,8 +14,8 @@ import pandas as pd
 from collect import fetch_for_scoring
 from config import MODEL_DIR
 from features import (
-    IMAGE_COLUMNS, _load_clip, _load_voice_pipeline, image_embedding, metadata_features, stack_inputs, stored_path,
-    voice_score,
+    FRAME_COLUMNS, _load_clip, _load_voice_pipeline, metadata_features, stack_inputs,
+    stored_path, visual_score, voice_score,
 )
 
 REASON_CUTOFF = 0.7
@@ -26,7 +26,7 @@ def load_models() -> dict:
     return {
         "config": json.loads((MODEL_DIR / "config.json").read_text()),
         "metadata": joblib.load(MODEL_DIR / "metadata_lgbm.joblib"),
-        "visuals": joblib.load(MODEL_DIR / "visual_lr.joblib"),
+        "visuals": joblib.load(MODEL_DIR / "visual_probe.joblib"),
         "stacker_full": joblib.load(MODEL_DIR / "stacker_full.joblib"),
         "stacker_no_voice": joblib.load(MODEL_DIR / "stacker_no_voice.joblib"),
     }
@@ -69,8 +69,8 @@ def reasons_for(voice: float, visuals: float, metadata: float, disclosed: bool) 
     return reasons
 
 
-def score_row(row: dict, image_paths: list[Path], wav_path: Path | None, now: datetime) -> dict:
-    """The serving path. Turns raw metadata, images and audio into the result."""
+def score_row(row: dict, frame_paths: list[Path], wav_path: Path | None, now: datetime) -> dict:
+    """The serving path. Turns raw metadata, the 3 auto frames and audio into the result."""
     models = load_models()
     config = models["config"]
 
@@ -78,12 +78,7 @@ def score_row(row: dict, image_paths: list[Path], wav_path: Path | None, now: da
     metadata_X = pd.DataFrame([features])[config["METADATA_FEATURES"]]
     metadata = float(models["metadata"].predict_proba(metadata_X)[0, 1])
 
-    embedding = image_embedding(image_paths)
-    if pd.isna(embedding).any():
-        visuals = math.nan
-    else:
-        visual_X = pd.DataFrame([embedding], columns=models["visuals"].feature_names_in_)
-        visuals = float(models["visuals"].predict_proba(visual_X)[0, 1])
+    visuals = visual_score(frame_paths, models["visuals"])
 
     voice = math.nan
     if wav_path is not None:
@@ -115,5 +110,5 @@ def score_video(video_id: str, audio_path: Path | None) -> dict:
     """Fetches what is needed for one live video and scores it."""
     with tempfile.TemporaryDirectory() as tmp:
         row = fetch_for_scoring(video_id, Path(tmp))
-        image_paths = [stored_path(row[c]) for c in IMAGE_COLUMNS]
-        return score_row(row, image_paths, audio_path, datetime.now(timezone.utc))
+        frame_paths = [stored_path(row[c]) for c in FRAME_COLUMNS]
+        return score_row(row, frame_paths, audio_path, datetime.now(timezone.utc))
