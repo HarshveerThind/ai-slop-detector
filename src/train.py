@@ -24,7 +24,7 @@ from config import (
     CLIP_MODEL, CLIP_PRETRAINED, MODEL_DIR, RANDOM_SEED, REPORT_DIR, VOICE_MODEL,
 )
 from features import (
-    FRAME_COLUMNS, METADATA_FEATURES, build_voice_cache, load_train_rows,
+    FRAME_COLUMNS, METADATA_FEATURES, MODEL_METADATA_FEATURES, build_voice_cache, load_train_rows,
     metadata_features, parse_time, stack_inputs, stored_path, visual_score,
 )
 
@@ -138,7 +138,7 @@ def main() -> None:
 
     # metadata is the only sub-model trained on our videos, so it needs out of
     # fold scores. visuals and voice are pretrained and never saw these videos
-    metadata_X = frame[METADATA_FEATURES]
+    metadata_X = frame[MODEL_METADATA_FEATURES]
     metadata_oof = out_of_fold(new_metadata_model, metadata_X, labels, folds)
     visuals = frame["visuals"].to_numpy(dtype=float)
     voice = frame["voice"].to_numpy(dtype=float)
@@ -180,7 +180,7 @@ def main() -> None:
     }
 
     gains = metadata_model.booster_.feature_importance(importance_type="gain")
-    importances = sorted(zip(METADATA_FEATURES, map(float, gains)), key=lambda p: -p[1])
+    importances = sorted(zip(MODEL_METADATA_FEATURES, map(float, gains)), key=lambda p: -p[1])
 
     # stacker weights are worth seeing, they say what the overall score leans on
     stacker_weights = {
@@ -197,7 +197,7 @@ def main() -> None:
     model_version = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     (MODEL_DIR / "config.json").write_text(json.dumps({
         "model_version": model_version,
-        "METADATA_FEATURES": METADATA_FEATURES,
+        "METADATA_FEATURES": MODEL_METADATA_FEATURES,
         "clip_model": CLIP_MODEL,
         "clip_pretrained": CLIP_PRETRAINED,
         "visual_model": VISUAL_PROBE,

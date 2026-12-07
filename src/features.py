@@ -42,6 +42,21 @@ METADATA_FEATURES = [
     "log_channel_subs", "subs_per_video",
 ]
 
+# what the metadata model trains on. Left out: channel history (age, uploads,
+# video count, subscribers), video age, and view counts. Those depend on where
+# each side of the training data came from, not on whether a video is AI: the
+# AI Shorts are from young channels in a dataset collected in early 2026, the
+# real ones from channels that have been posting since YouTube-8M. A model
+# using them learns "old big channel = real" and flags small new creators.
+MODEL_METADATA_FEATURES = [
+    "title_len", "title_word_count", "title_caps_ratio", "title_exclaim",
+    "title_question", "title_digit_count", "title_emoji_count",
+    "desc_len", "desc_link_count", "desc_hashtag_count", "desc_ai_terms",
+    "tag_count", "duration_seconds", "is_short", "like_per_view",
+    "comment_per_view", "disclosure_flag",
+]
+assert set(MODEL_METADATA_FEATURES) <= set(METADATA_FEATURES)
+
 EMOJI = re.compile(
     "[\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF☀-➿⭐⭕]"
 )

@@ -45,7 +45,7 @@ def test_match_channels_gives_equal_counts_per_size_bucket():
                          enumerate([10, 20, 30, 5_000, 2_000_000, None])])
     real = bc.channels_of([row(f"r{i}", f"R{i}", subs=s) for i, s in
                            enumerate([40, 6_000, 7_000, 8_000, 3_000_000, 4_000_000])])
-    ai_pick, real_pick = bc.match_channels(ai, real, random.Random(0))
+    ai_pick, real_pick = bc.match_channels(ai, real, random.Random(0), by_size=True)
     bins = lambda picks, chans: sorted(chans[c]["bin"] for c in picks)
     assert bins(ai_pick, ai) == bins(real_pick, real) == ["1M+", "1k-10k", "<1k"]
 
@@ -77,3 +77,11 @@ def test_select_alternates_sides_and_caps_videos_per_channel(tmp_path, monkeypat
 ])
 def test_in_window(published, inside):
     assert bc.in_window({"published_at": published}) is inside
+
+
+def test_match_channels_without_size_takes_equal_counts_from_each_side():
+    ai = bc.channels_of([row(f"a{i}", f"A{i}", subs=10) for i in range(6)])
+    real = bc.channels_of([row(f"r{i}", f"R{i}", subs=10 ** 6) for i in range(4)])
+    ai_pick, real_pick = bc.match_channels(ai, real, random.Random(0), by_size=False)
+    assert len(ai_pick) == len(real_pick) == 4
+    assert len(set(ai_pick)) == 4 and set(real_pick) == set(real)

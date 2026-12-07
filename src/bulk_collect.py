@@ -60,6 +60,10 @@ MAX_SHORT_SECONDS = 180          # YouTube Shorts can be up to 3 minutes
 RECENT_UPLOADS = 50              # newest uploads looked at per real channel, 1 quota unit each
 REAL_CHANNEL_RATIO = 2           # stop looking once there are this many real channels per AI one
 VIDEOS_PER_CHANNEL = 3
+# the metadata model does not see channel size (features.MODEL_METADATA_FEATURES),
+# and AI slop channels are mostly tiny while channels from YouTube-8M are not, so
+# matching on size would only throw most of the AI channels away
+MATCH_ON_SIZE = False
 # both sides only use Shorts uploaded in this window. AI slop took off in 2024,
 # and the AI dataset was collected in February 2026, so later real videos would
 # make "new video" look like "real video"
@@ -277,10 +281,14 @@ def channels_in_db() -> set:
         return {r[0] for r in conn.execute("SELECT DISTINCT channel_id FROM videos")}
 
 
-def match_channels(ai: dict, real: dict, rng: random.Random) -> tuple[list, list]:
-    """The same number of AI and real channels in every size bucket."""
+def match_channels(ai: dict, real: dict, rng: random.Random,
+                   by_size: bool = MATCH_ON_SIZE) -> tuple[list, list]:
+    """The same number of AI and real channels, in every size bucket when by_size."""
     ai_pick, real_pick = [], []
-    for b in SUB_BINS:
+    if not by_size:
+        ai = {k: {**v, "bin": "all"} for k, v in ai.items()}
+        real = {k: {**v, "bin": "all"} for k, v in real.items()}
+    for b in SUB_BINS + ["all"]:
         a = sorted(cid for cid, ch in ai.items() if ch["bin"] == b)
         r = sorted(cid for cid, ch in real.items() if ch["bin"] == b)
         n = min(len(a), len(r))
@@ -335,17 +343,14 @@ def collect() -> None:
     print(f"{len(selected)} selected, {len(selected) - len(todo)} done or failed before, "
           f"{len(todo)} to collect")
 
-    yt = get_client()
     added, in_a_row, started = 0, 0, time.time()
     try:
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             for i in range(0, len(todo), 50):
                 batch = todo[i:i + 50]
-                # fresh metadata, so view counts and ages match collected_at
-                fresh = fetch_metadata_batch([s["row"]["video_id"] for s in batch], yt)
-                jobs = [(s, pool.submit(collect_media, fresh[s["row"]["video_id"]]))
-                        for s in batch if s["row"]["video_id"] in fresh]
-                failed |= {s["row"]["video_id"] for s in batch if s["row"]["video_id"] not in fresh}
+                # metadata from discover, so this step needs no API quota. The
+                # model features do not depend on when it was fetched
+                jobs = [(s, pool.submit(collect_media, s["row"])) for s in batch]
                 for s, job in jobs:
                     try:
                         row = job.result()
