@@ -7,9 +7,9 @@ AI Slop Detector is a Chrome extension that estimates how likely a YouTube video
 When you open the extension on a YouTube video, it sends these to our backend to compute the score:
 
 - The ID of the current video
-- A short audio clip, about 20 seconds, recorded from the current video as it plays
+- A short audio clip, about 20 seconds, of the current video's sound
 
-The clip is only recorded after you open the extension on a video, and only if no saved score exists for that video. It comes from the video's audio, not your microphone.
+While you watch a YouTube video, the extension keeps the first 20 seconds you play of that video's sound in the page's memory, so a scan is ready the moment you click. It comes from the video's audio, not your microphone. The clip never leaves your browser unless you open the extension on that video, and it is thrown away as soon as you move to another video or close the tab.
 
 ## What is stored
 

@@ -29,13 +29,11 @@ function send(type, extra = {}) {
   chrome.runtime.sendMessage({ type, videoId, tabId, ...extra }).catch(() => {});
 }
 
-function showMessage(text, { progress = null, button = null, onClick = null } = {}) {
+function showMessage(text, { button = null, onClick = null } = {}) {
   el("result").hidden = true;
   el("message").hidden = false;
   el("message-text").textContent = text;
-
-  el("progress").hidden = progress === null;
-  if (progress !== null) el("progress-fill").style.width = `${progress * 100}%`;
+  el("progress").hidden = true;
 
   el("message-button").hidden = !button;
   if (button) {
@@ -44,27 +42,67 @@ function showMessage(text, { progress = null, button = null, onClick = null } = 
   }
 }
 
-function renderScore(id, value) {
+function renderScore(id, value, pendingText = null, pendingFill = 0) {
   const row = el(id);
   const available = value !== null && value !== undefined;
-  row.querySelector(".score-value").textContent = available
-    ? `${Math.round(value * 100)}%`
-    : "not available";
-  row.querySelector(".fill").style.width = available ? `${value * 100}%` : "0";
+  let text = "not available";
+  let fill = 0;
+  if (pendingText) {
+    text = pendingText;
+    fill = pendingFill;
+  } else if (available) {
+    text = `${Math.round(value * 100)}%`;
+    fill = value;
+  }
+  row.querySelector(".score-value").textContent = text;
+  row.querySelector(".fill").style.width = `${fill * 100}%`;
+  row.classList.toggle("pending", Boolean(pendingText));
 }
 
-function showResult(result) {
+// short text for the voice row while the voice check is not in the result yet
+function voiceRowText(voice) {
+  if (voice.status === "checking") return "checking";
+  if (voice.status === "unavailable") return "not checked";
+  if (voice.waiting === "ad") return "after the ad";
+  if (voice.waiting === "paused" || voice.waiting === "no_video") return "play to check";
+  if (voice.waiting === "speed") return "needs 1x speed";
+  return `listening ${voice.seconds}/${RECORD_SECONDS}s`;
+}
+
+// one line under the headline that says what happens next
+function voiceNoteText(voice) {
+  if (voice.status === "checking") return "Checking the voice, the score will update";
+  if (voice.status === "unavailable") {
+    return "Voice not checked. Play the video with sound, then press Rescan";
+  }
+  if (voice.waiting === "ad") return "The voice check continues after the ad";
+  if (voice.waiting === "paused" || voice.waiting === "no_video") {
+    return "Play the video and the voice check finishes on its own";
+  }
+  if (voice.waiting === "speed") return "Set the playback speed to Normal to check the voice";
+  return "Listening for the voice check, the score will update on its own";
+}
+
+function showResult(result, voice) {
   el("message").hidden = true;
   el("result").hidden = false;
 
+  el("verdict").textContent = VERDICT_TEXT[result.verdict] || result.verdict;
+  el("verdict").className = result.verdict;
   // the number is always the chance of AI, spelled out so it is never read as
   // the chance of the verdict next to it
   el("overall").textContent = `${Math.round(result.overall * 100)}% chance it's AI`;
   el("overall").className = result.verdict;
-  el("verdict").textContent = VERDICT_TEXT[result.verdict] || result.verdict;
-  el("verdict").className = result.verdict;
 
-  renderScore("score-voice", result.voice);
+  el("voice-note").hidden = !voice;
+  if (voice) el("voice-note").textContent = voiceNoteText(voice);
+
+  if (voice) {
+    const fill = voice.status === "listening" ? (voice.seconds || 0) / RECORD_SECONDS : 0;
+    renderScore("score-voice", null, voiceRowText(voice), fill);
+  } else {
+    renderScore("score-voice", result.voice);
+  }
   renderScore("score-visuals", result.visuals);
   renderScore("score-metadata", result.metadata);
 
@@ -78,24 +116,13 @@ function showResult(result) {
   );
 }
 
-function recordingText(current) {
-  if (current.waiting === "ad") return "Waiting for the ad to finish";
-  if (current.waiting === "paused") return "Paused. Play the video to keep listening";
-  return `Listening to the audio, ${current.seconds || 0} of ${RECORD_SECONDS} seconds`;
-}
-
 function render(current) {
   switch (current.state) {
-    case "recording":
-      showMessage(recordingText(current), {
-        progress: (current.seconds || 0) / RECORD_SECONDS,
-      });
-      break;
     case "scoring":
       showMessage("Scoring this video");
       break;
     case "done":
-      showResult(current.result);
+      showResult(current.result, current.voice || null);
       break;
     case "error":
       showMessage(current.error || "Something went wrong", {
@@ -104,14 +131,7 @@ function render(current) {
       });
       break;
     default:
-      if (current.notice === "paused") {
-        showMessage("Play the video to scan its audio", {
-          button: "Scan without audio",
-          onClick: () => send("scanWithoutAudio"),
-        });
-      } else {
-        showMessage("Starting scan");
-      }
+      showMessage("Starting scan");
   }
 }
 

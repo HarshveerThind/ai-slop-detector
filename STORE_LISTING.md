@@ -14,7 +14,7 @@ Estimate how likely the current YouTube video is to be AI generated.
 
 - **activeTab:** Reads the URL of the current tab when the user clicks the extension, to get the YouTube video ID.
 - **storage:** Keeps each video's scan progress and result in session storage, so the result is still there when the popup is closed and reopened.
-- **Host permission, youtube.com:** Runs the content script on YouTube, which records a short clip of the audio of the video that is playing, after the user opens the extension.
+- **Host permission, youtube.com:** Runs the content script on YouTube. While a video plays, it keeps the first 20 seconds of that video's audio in the page's memory, so the scan is instant. The clip is only sent when the user opens the extension on that video, and is discarded when they move to another video.
 - **Host permission, backend URL:** Sends the video ID and audio clip to the backend, which returns the score.
 
 ## Remote code

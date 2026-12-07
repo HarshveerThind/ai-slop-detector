@@ -1,10 +1,15 @@
 // All scan work happens here because the popup closes when the user clicks away.
 // State lives in chrome.storage.session keyed by video ID, the popup only renders it.
 // The worker can be shut down at any time, so nothing important is kept in variables.
+//
+// A scan never waits for audio. The content script has been listening while you
+// watch: if it already has 20 seconds, the scan uses them. If not, the scan scores
+// visuals and metadata right away, and scores again with the voice once the
+// content script has heard enough.
 
 importScripts("config.js");
 
-const STALE_MS = { recording: 15000, scoring: 120000 };
+const STALE_MS = { scoring: 120000 };
 const BADGE_COLORS = { likely_ai: "#d93025", unsure: "#80868b", likely_human: "#188038" };
 
 function stateKey(videoId) {
@@ -41,53 +46,17 @@ async function setBadge(tabId, result) {
   }
 }
 
-async function finish(videoId, tabId, result) {
-  await setState(videoId, { state: "done", result });
+// voice is null once the result includes the voice, otherwise where the voice check is:
+// { status: "listening", seconds, waiting } | { status: "checking" } | { status: "unavailable" }
+async function finish(videoId, tabId, result, voice = null) {
+  await setState(videoId, { state: "done", result, voice });
   await setBadge(tabId, result);
 }
 
 function isBusy(current) {
   const limit = STALE_MS[current.state];
-  // a stale state means the worker or the page died partway, so it is safe to restart
+  // a stale state means the worker died partway, so it is safe to restart
   return limit !== undefined && Date.now() - (current.updatedAt || 0) < limit;
-}
-
-async function startScan(videoId, tabId, force) {
-  const current = await getState(videoId);
-  if (isBusy(current)) return;
-  if (current.state === "done" && !force) {
-    await setBadge(tabId, current.result);
-    return;
-  }
-
-  await setState(videoId, { state: "scoring" });
-  await setBadge(tabId, null);
-
-  if (!force) {
-    let response;
-    try {
-      response = await fetch(`${API_BASE}/score/${videoId}`);
-    } catch (e) {
-      await setState(videoId, { state: "error", error: "Could not reach the server" });
-      return;
-    }
-    if (response.ok) {
-      await finish(videoId, tabId, await response.json());
-      return;
-    }
-    if (response.status !== 404) {
-      await setState(videoId, { state: "error", error: await errorMessage(response) });
-      return;
-    }
-  }
-
-  await setState(videoId, { state: "recording", seconds: 0 });
-  try {
-    await chrome.tabs.sendMessage(tabId, { type: "record", videoId });
-  } catch (e) {
-    // no content script in this tab, for example it was open before the extension loaded
-    await scoreVideo(videoId, tabId, null);
-  }
 }
 
 async function errorMessage(response) {
@@ -108,24 +77,121 @@ function base64ToBlob(base64, mimeType) {
   return new Blob([bytes], { type: mimeType });
 }
 
-async function scoreVideo(videoId, tabId, clip) {
-  await setState(videoId, { state: "scoring" });
+// POST /score. Returns { result } or { error }
+async function postScore(videoId, clip) {
   const form = new FormData();
   form.append("video_id", videoId);
   if (clip) form.append("audio", base64ToBlob(clip.audioBase64, clip.mimeType), "clip.webm");
-
   let response;
   try {
     response = await fetch(`${API_BASE}/score`, { method: "POST", body: form });
   } catch (e) {
-    await setState(videoId, { state: "error", error: "Could not reach the server" });
+    return { error: "Could not reach the server" };
+  }
+  if (!response.ok) return { error: await errorMessage(response) };
+  return { result: await response.json() };
+}
+
+// GET /score/{id}. Returns { result }, {} when nothing is cached, or { error }
+async function cachedScore(videoId) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE}/score/${videoId}`);
+  } catch (e) {
+    return { error: "Could not reach the server" };
+  }
+  if (response.ok) return { result: await response.json() };
+  if (response.status === 404) return {};
+  return { error: await errorMessage(response) };
+}
+
+// asks the content script for the audio it has heard
+async function requestClip(tabId, videoId) {
+  try {
+    const reply = await chrome.tabs.sendMessage(tabId, { type: "requestClip", videoId });
+    return reply || { status: "unavailable" };
+  } catch (e) {
+    // no content script in this tab, for example it was open before the extension loaded
+    return { status: "unavailable" };
+  }
+}
+
+function voiceFromReply(reply) {
+  return reply.status === "listening"
+    ? { status: "listening", seconds: reply.seconds || 0, waiting: reply.waiting || null }
+    : { status: "unavailable" };
+}
+
+async function startScan(videoId, tabId, force) {
+  const current = await getState(videoId);
+  if (isBusy(current)) return;
+  if (current.state === "done" && !force) {
+    await setBadge(tabId, current.result);
     return;
   }
-  if (!response.ok) {
-    await setState(videoId, { state: "error", error: await errorMessage(response) });
+
+  await setState(videoId, { state: "scoring" });
+  await setBadge(tabId, null);
+
+  let instant = null;
+  if (!force) {
+    const cached = await cachedScore(videoId);
+    if (cached.error) {
+      await setState(videoId, { state: "error", error: cached.error });
+      return;
+    }
+    if (cached.result && cached.result.audio_used) {
+      await finish(videoId, tabId, cached.result);
+      return;
+    }
+    instant = cached.result || null; // cached without voice, still worth a voice check
+  }
+
+  const clip = await requestClip(tabId, videoId);
+  if (clip.status === "ready") {
+    await scoreWithClip(videoId, tabId, clip);
     return;
   }
-  await finish(videoId, tabId, await response.json());
+
+  if (!instant) {
+    const scored = await postScore(videoId, null);
+    if (scored.error) {
+      await setState(videoId, { state: "error", error: scored.error });
+      return;
+    }
+    instant = scored.result;
+  }
+  // the clip may have finished while we were waiting on the server
+  const latest = clip.status === "listening" ? await requestClip(tabId, videoId) : clip;
+  if (latest.status === "ready") {
+    await finish(videoId, tabId, instant, { status: "checking" });
+    await scoreWithClip(videoId, tabId, latest);
+    return;
+  }
+  await finish(videoId, tabId, instant, voiceFromReply(latest));
+}
+
+// scores again with the voice, keeping any result we already show on screen
+async function scoreWithClip(videoId, tabId, clip) {
+  const current = await getState(videoId);
+  const shown = current.state === "done" ? current.result : null;
+  if (shown) await setState(videoId, { state: "done", result: shown, voice: { status: "checking" } });
+  else await setState(videoId, { state: "scoring" });
+
+  const scored = await postScore(videoId, clip);
+  if (scored.error) {
+    if (shown) await finish(videoId, tabId, shown, { status: "unavailable" });
+    else await setState(videoId, { state: "error", error: scored.error });
+    return;
+  }
+  await finish(videoId, tabId, scored.result);
+}
+
+async function updateVoice(videoId, voice) {
+  const current = await getState(videoId);
+  // only a result that is still waiting for its voice check changes
+  if (current.state !== "done" || !current.voice || current.voice.status !== "listening") return;
+  await setState(videoId, { ...current, voice });
 }
 
 async function handleMessage(message, sender) {
@@ -137,29 +203,20 @@ async function handleMessage(message, sender) {
     case "startScan":
       await startScan(videoId, tabId, Boolean(message.force));
       break;
-    case "scanWithoutAudio":
-      await scoreVideo(videoId, tabId, null);
-      break;
 
     // from the content script
-    case "recordingProgress":
-      await setState(videoId, {
-        state: "recording",
-        seconds: message.seconds,
-        waiting: message.waiting || null,
+    case "voiceProgress":
+      await updateVoice(videoId, {
+        status: "listening", seconds: message.seconds, waiting: message.waiting || null,
       });
       break;
-    case "clipReady":
-      await scoreVideo(videoId, tabId, message);
+    case "clipReady": {
+      const current = await getState(videoId);
+      if (current.state === "done" && current.voice) await scoreWithClip(videoId, tabId, message);
       break;
-    case "recordingFailed":
-      await scoreVideo(videoId, tabId, null);
-      break;
-    case "recordingPaused":
-      await setState(videoId, { state: "idle", notice: "paused" });
-      break;
-    case "recordingCancelled":
-      await setState(videoId, { state: "idle" });
+    }
+    case "voiceUnavailable":
+      await updateVoice(videoId, { status: "unavailable" });
       break;
     case "navigated": {
       const current = videoId ? await getState(videoId) : null;
@@ -170,6 +227,8 @@ async function handleMessage(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // requestClip is answered by the content script, not here
+  if (message.type === "requestClip") return false;
   handleMessage(message, sender)
     .catch((e) => console.error("scan failed", e))
     .finally(() => sendResponse({ ok: true }));

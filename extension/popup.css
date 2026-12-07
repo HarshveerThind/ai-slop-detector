@@ -84,6 +84,17 @@ body {
   margin-bottom: 10px;
 }
 
+#voice-note {
+  margin: -6px 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* the voice row while its check is still running */
+.score.pending .score-value {
+  font-style: italic;
+}
+
 .score-label {
   display: flex;
   justify-content: space-between;

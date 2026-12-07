@@ -1,12 +1,17 @@
-// Records a short clip of the audio already playing in the page.
-// YouTube is a single page app, so this script stays alive across videos.
+// Listens while you watch. The first 20 seconds of the current video that you
+// actually play (not ads, not paused, at normal speed) are kept in memory in
+// this page, so a scan has the audio ready the moment you click. The clip only
+// leaves the page when you click the extension, and it is dropped as soon as
+// you move to another video. YouTube is a single page app, so this script
+// stays alive across videos.
 
 const RECORD_SECONDS = 20;
-const AD_WAIT_SECONDS = 60;
-const MAX_HELD_SECONDS = 60; // paused or an ad partway through the recording
+const TICK_MS = 1000;
 const MIME_TYPE = "audio/webm;codecs=opus";
 
-let active = null; // the recording in progress, or a wait for an ad to end
+// what we know about the current video's audio:
+// { videoId, video, recorder, stream, chunks, seconds, waiting, clip, failed, wanted }
+let listen = null;
 
 function videoIdFromUrl() {
   const url = new URL(location.href);
@@ -20,7 +25,8 @@ function send(message) {
   try {
     chrome.runtime.sendMessage(message).catch(() => {});
   } catch (e) {
-    stopActive();
+    clearInterval(ticker);
+    stopRecorder();
   }
 }
 
@@ -42,18 +48,37 @@ function adIsShowing(video) {
   return Boolean(player && player.classList.contains("ad-showing"));
 }
 
-function stopActive() {
-  if (!active) return;
-  const current = active;
-  active = null;
-  clearInterval(current.timer);
-  if (current.recorder && current.recorder.state !== "inactive") current.recorder.stop();
-  if (current.stream) current.stream.getTracks().forEach((track) => track.stop());
+// why we are not recording right now, or null when the video is playing normally
+function waitingReason(video) {
+  if (!video) return "no_video";
+  if (adIsShowing(video)) return "ad";
+  if (video.paused || video.ended) return "paused";
+  if (video.playbackRate !== 1) return "speed"; // sped up audio would fool the voice check
+  return null;
 }
 
-function fail(videoId) {
-  stopActive();
-  send({ type: "recordingFailed", videoId });
+function stopRecorder() {
+  if (!listen) return;
+  const { recorder, stream } = listen;
+  listen.recorder = null;
+  listen.stream = null;
+  if (recorder && recorder.state !== "inactive") recorder.stop();
+  if (stream) stream.getTracks().forEach((track) => track.stop());
+}
+
+function resetFor(videoId) {
+  const old = listen;
+  stopRecorder();
+  listen = videoId
+    ? { videoId, video: null, chunks: [], seconds: 0, waiting: null, clip: null, failed: false, wanted: false }
+    : null;
+  if (old && old.wanted && !old.clip) send({ type: "voiceUnavailable", videoId: old.videoId });
+}
+
+function markFailed() {
+  stopRecorder();
+  listen.failed = true;
+  if (listen.wanted) send({ type: "voiceUnavailable", videoId: listen.videoId });
 }
 
 function blobToBase64(blob) {
@@ -65,121 +90,95 @@ function blobToBase64(blob) {
   });
 }
 
-function startRecording(videoId) {
-  stopActive();
-  if (videoIdFromUrl() !== videoId) {
-    send({ type: "recordingFailed", videoId });
-    return;
-  }
+function startRecorder(video) {
+  const audioTracks = video.captureStream().getAudioTracks();
+  if (audioTracks.length === 0) throw new Error("no audio tracks");
+  const stream = new MediaStream(audioTracks);
+  const recorder = new MediaRecorder(stream, { mimeType: MIME_TYPE });
+  const session = listen;
+  session.video = video;
+  session.chunks = [];
+  session.seconds = 0;
+  session.recorder = recorder;
+  session.stream = stream;
 
-  // pre-roll ad. wait for it to end, the ad is not the video being scanned
-  let waited = 0;
-  active = { videoId, timer: null };
-  const check = () => {
-    const video = findActiveVideo();
-    if (!adIsShowing(video)) {
-      clearInterval(active.timer);
-      beginCapture(videoId, video);
-    } else if (waited >= AD_WAIT_SECONDS) {
-      fail(videoId);
-    } else {
-      waited += 1;
-      send({ type: "recordingProgress", videoId, seconds: 0, waiting: "ad" });
-    }
+  recorder.ondataavailable = (event) => {
+    if (event.data.size > 0) session.chunks.push(event.data);
   };
-  active.timer = setInterval(check, 1000);
-  check();
+  recorder.onerror = () => {
+    if (listen === session) markFailed();
+  };
+  recorder.onstop = async () => {
+    // only a finished 20 seconds becomes a clip, anything else was thrown away
+    if (!session.finishing || listen !== session) return;
+    const blob = new Blob(session.chunks, { type: "audio/webm" });
+    session.chunks = [];
+    if (blob.size === 0) {
+      markFailed();
+      return;
+    }
+    try {
+      session.clip = { audioBase64: await blobToBase64(blob), mimeType: "audio/webm" };
+    } catch (e) {
+      markFailed();
+      return;
+    }
+    if (session.wanted) send({ type: "clipReady", videoId: session.videoId, ...session.clip });
+  };
+  recorder.start(1000);
 }
 
-function beginCapture(videoId, video) {
-  if (!video) {
-    fail(videoId);
-    return;
+function tick() {
+  const videoId = videoIdFromUrl();
+  if (!listen || listen.videoId !== videoId) resetFor(videoId);
+  if (!listen || listen.clip || listen.failed || listen.finishing) return;
+
+  const video = findActiveVideo();
+  // Shorts can swap the player element, a clip must come from one element
+  if (listen.recorder && listen.video !== video) stopRecorder();
+
+  listen.waiting = waitingReason(video);
+  if (listen.waiting) {
+    if (listen.recorder && listen.recorder.state === "recording") listen.recorder.pause();
+  } else {
+    try {
+      if (!listen.recorder) startRecorder(video);
+      else if (listen.recorder.state === "paused") listen.recorder.resume();
+      else listen.seconds += 1;
+    } catch (e) {
+      markFailed();
+      return;
+    }
+    if (listen.seconds >= RECORD_SECONDS) {
+      listen.finishing = true;
+      listen.recorder.stop();
+      listen.stream.getTracks().forEach((track) => track.stop());
+    }
   }
-  if (video.paused) {
-    stopActive();
-    send({ type: "recordingPaused", videoId });
-    return;
-  }
 
-  try {
-    const audioTracks = video.captureStream().getAudioTracks();
-    if (audioTracks.length === 0) throw new Error("no audio tracks");
-
-    const stream = new MediaStream(audioTracks);
-    const recorder = new MediaRecorder(stream, { mimeType: MIME_TYPE });
-    const chunks = [];
-    const recording = { videoId, recorder, stream, timer: null };
-    active = recording;
-
-    recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) chunks.push(event.data);
-    };
-    recorder.onerror = () => {
-      if (active === recording) fail(videoId);
-    };
-    recorder.onstop = async () => {
-      // stopActive clears active first, so anything else means the clip was thrown away
-      if (!recording.finished) return;
-      const blob = new Blob(chunks, { type: "audio/webm" });
-      if (blob.size === 0) {
-        send({ type: "recordingFailed", videoId });
-        return;
-      }
-      try {
-        const audioBase64 = await blobToBase64(blob);
-        send({ type: "clipReady", videoId, audioBase64, mimeType: "audio/webm" });
-      } catch (e) {
-        send({ type: "recordingFailed", videoId });
-      }
-    };
-
-    recorder.start(1000);
-    let seconds = 0;
-    let held = 0;
-
-    // ticks every second, which also keeps the service worker awake
-    recording.timer = setInterval(() => {
-      if (video.paused || adIsShowing(video)) {
-        // only the video itself should end up in the clip
-        if (recorder.state === "recording") recorder.pause();
-        held += 1;
-        if (held > MAX_HELD_SECONDS) {
-          fail(videoId);
-          return;
-        }
-        send({
-          type: "recordingProgress",
-          videoId,
-          seconds,
-          waiting: video.paused ? "paused" : "ad",
-        });
-        return;
-      }
-      if (recorder.state === "paused") recorder.resume();
-      seconds += 1;
-      send({ type: "recordingProgress", videoId, seconds });
-      if (seconds >= RECORD_SECONDS) {
-        recording.finished = true;
-        stopActive();
-      }
-    }, 1000);
-  } catch (e) {
-    fail(videoId);
+  if (listen.wanted) {
+    send({ type: "voiceProgress", videoId, seconds: listen.seconds, waiting: listen.waiting });
   }
 }
 
+const ticker = setInterval(tick, TICK_MS);
+tick();
+
+// the background worker asks for the clip when you click the extension
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === "record") startRecording(message.videoId);
-  sendResponse({ ok: true });
+  if (message.type !== "requestClip") return;
+  if (!listen || listen.videoId !== message.videoId || listen.failed) {
+    sendResponse({ status: "unavailable" });
+  } else if (listen.clip) {
+    sendResponse({ status: "ready", ...listen.clip });
+  } else {
+    // from now on, progress and the finished clip are sent without being asked
+    listen.wanted = true;
+    sendResponse({ status: "listening", seconds: listen.seconds, waiting: listen.waiting });
+  }
 });
 
 document.addEventListener("yt-navigate-finish", () => {
-  const videoId = videoIdFromUrl();
-  if (active && active.videoId !== videoId) {
-    const cancelled = active.videoId;
-    stopActive();
-    send({ type: "recordingCancelled", videoId: cancelled });
-  }
-  send({ type: "navigated", videoId });
+  tick();
+  send({ type: "navigated", videoId: videoIdFromUrl() });
 });

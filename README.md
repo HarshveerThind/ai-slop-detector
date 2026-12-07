@@ -18,10 +18,13 @@ It scores the current video only, not the channel. The result is a probability, 
 
 ```mermaid
 flowchart TD
+    W[While you watch, the content script keeps<br/>the first 20 s of the video's audio in memory] -.-> C
     A[User clicks the extension on a video] --> B{GET /score/id<br/>cached?}
     B -- yes --> H[Popup shows the result]
-    B -- no --> C[Content script records 20 s<br/>of the audio already playing]
-    C --> D[Background worker sends<br/>video ID and clip to POST /score]
+    B -- no --> C{20 s of audio<br/>heard yet?}
+    C -- yes --> D[Background worker sends<br/>video ID and clip to POST /score]
+    C -- no --> N[POST /score without audio,<br/>instant result, voice pending]
+    N -. once 20 s have played .-> D
     D --> E[Backend fetches metadata and<br/>3 auto frames with the collector code]
     E --> F1[Voice: pretrained detector on the clip]
     E --> F2[Visuals: CLIP probe trained on<br/>public AI and real images]
@@ -33,7 +36,7 @@ flowchart TD
     I --> H
 ```
 
-The audio comes from the browser because YouTube blocks yt-dlp from cloud IPs. The YouTube API key stays on the backend and is never in the extension.
+The audio comes from the browser because YouTube blocks yt-dlp from cloud IPs. A scan never waits for it: without 20 seconds of audio yet, the popup shows the visuals and metadata result at once and fills in the voice when enough has played. The YouTube API key stays on the backend and is never in the extension.
 
 ## How the scores work
 
@@ -89,7 +92,7 @@ uvicorn api:app --app-dir src --port 8000
 
 Then load the extension: open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and pick the `extension` folder. `extension/config.js` points at `http://localhost:8000` by default.
 
-Run the tests with `pytest`.
+Run the tests with `pytest`, and the extension's background worker tests with `node --test tests/extension/background.test.mjs`.
 
 With Docker:
 
