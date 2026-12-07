@@ -14,6 +14,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+import traceback
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,13 @@ RATE_WINDOW_SECONDS = 60
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("api")
+
+# Google API errors include the request URL, and that URL has the API key in it
+API_KEY_IN_URL = re.compile(r"(key=)[^&\s\"'>]+")
+
+
+def redact(text: str) -> str:
+    return API_KEY_IN_URL.sub(r"\1REDACTED", text)
 
 
 @asynccontextmanager
@@ -195,8 +203,11 @@ def post_score(video_id: str = Form(...), audio: UploadFile | None = File(None))
         except ValueError as e:
             # fetch_metadata raises this for a missing or private video
             raise HTTPException(status_code=404, detail=str(e))
-        except Exception:
-            log.exception("scoring failed for %s", video_id)
+        except Exception as e:
+            log.error("scoring failed for %s\n%s", video_id, redact(traceback.format_exc()))
+            if "quotaExceeded" in str(e):
+                raise HTTPException(status_code=503, detail="Daily YouTube limit reached, "
+                                                            "try again tomorrow")
             raise HTTPException(status_code=502, detail="Could not score this video")
 
     write_cache(video_id, result)

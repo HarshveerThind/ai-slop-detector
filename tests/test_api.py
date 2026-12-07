@@ -160,3 +160,19 @@ def test_rate_limit_uses_the_address_the_load_balancer_added(scoring):
         client.get(f"/score/{VIDEO_ID}", headers={"x-forwarded-for": f"9.9.9.{i}, 1.1.1.1"})
     spoofed = {"x-forwarded-for": "8.8.8.8, 1.1.1.1"}
     assert client.get(f"/score/{VIDEO_ID}", headers=spoofed).status_code == 429
+
+
+def test_failures_never_log_the_api_key_and_quota_is_503(scoring, monkeypatch, caplog):
+    def leaky(video_id, audio_path):
+        raise RuntimeError("<HttpError 403 when requesting https://youtube.googleapis.com/"
+                           "youtube/v3/videos?id=x&key=AIzaSECRET123&alt=json returned "
+                           "quotaExceeded>")
+    monkeypatch.setattr(api, "score_video", leaky)
+    response = client.post("/score", data={"video_id": VIDEO_ID})
+    assert response.status_code == 503 and "limit" in response.json()["detail"]
+    assert "AIzaSECRET123" not in caplog.text
+    assert "key=REDACTED" in caplog.text
+
+
+def test_redact():
+    assert api.redact("a?key=abc&b=1 key=def") == "a?key=REDACTED&b=1 key=REDACTED"
