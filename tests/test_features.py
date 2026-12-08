@@ -167,3 +167,16 @@ def test_voice_score_missing_or_silent_is_nan(tmp_path):
     silent = tmp_path / "silent.wav"
     sf.write(silent, np.zeros(SAMPLE_RATE), SAMPLE_RATE)
     assert math.isnan(voice_score(silent, "unused", "fake"))
+
+
+def test_quantize_for_cpu_makes_linear_layers_int8_and_keeps_outputs():
+    import torch
+
+    from features import quantize_for_cpu
+
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(64, 64), torch.nn.ReLU(), torch.nn.Linear(64, 2))
+    x = torch.randn(16, 64)
+    quantized = quantize_for_cpu(model)
+    assert "quantized" in type(quantized[0]).__module__
+    assert torch.allclose(model(x), quantized(x), atol=0.05)

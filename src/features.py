@@ -273,10 +273,22 @@ def _load_voice_pipeline(model_id: str):
     import torch
     from transformers import pipeline
 
-    return pipeline(
-        "audio-classification", model=model_id,
-        device=0 if torch.cuda.is_available() else -1,
-    )
+    on_gpu = torch.cuda.is_available()
+    pipe = pipeline("audio-classification", model=model_id, device=0 if on_gpu else -1)
+    if not on_gpu:
+        # On CPU, the server, the voice model runs with int8 weights. Measured on
+        # 29 of our clips with 2 CPUs: 3.5x smaller (1263 MB to 355 MB), about 2x
+        # faster, and scores within 0.006 on average of the full model, correlation
+        # 0.9986. Without it a 2 GB server swaps and a scan takes about a minute.
+        pipe.model = quantize_for_cpu(pipe.model)
+    return pipe
+
+
+def quantize_for_cpu(model):
+    """Dynamic int8 quantization of the linear layers, where nearly all the time goes."""
+    import torch
+
+    return torch.ao.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8)
 
 
 def voice_windows(audio: np.ndarray) -> list[np.ndarray]:

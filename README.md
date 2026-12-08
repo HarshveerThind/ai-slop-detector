@@ -40,7 +40,7 @@ The audio comes from the browser because YouTube blocks yt-dlp from cloud IPs. A
 
 ## How the scores work
 
-- **Voice** is a pretrained synthetic speech detector, [Gustking/wav2vec2-large-xlsr-deepfake-audio-classification](https://huggingface.co/Gustking/wav2vec2-large-xlsr-deepfake-audio-classification). The clip is cut into 5 second windows and the fake probabilities are averaged. It was picked by comparing 4 candidates in `src/eval_voice.py`.
+- **Voice** is a pretrained synthetic speech detector, [Gustking/wav2vec2-large-xlsr-deepfake-audio-classification](https://huggingface.co/Gustking/wav2vec2-large-xlsr-deepfake-audio-classification). The clip is cut into 5 second windows and the fake probabilities are averaged. It was picked by comparing 4 candidates in `src/eval_voice.py`. On the CPU server it runs with int8 weights: 3.5 times smaller and about twice as fast, with scores within 0.006 of the full model on average (correlation 0.9986 on 29 of our clips).
 - **Visuals** embeds each of the video's 3 auto generated frames with CLIP (ViT-B-32), scores each with a logistic regression, and averages the scores. The thumbnail is left out, because real thumbnails are edited so heavily that they look AI generated. The logistic regression is trained in `src/visual_probe.py` on about 105,000 public images, not on our videos:
   - AI images from 228 image generators, including Midjourney, DALL-E, Imagen, Firefly, FLUX and Ideogram
   - frames from 9 AI video generators, including Veo 3.1, Kling, Sora 2, Hailuo, Seedance, Wan and Vidu

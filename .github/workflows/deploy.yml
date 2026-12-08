@@ -18,8 +18,8 @@ permissions:
 env:
   AWS_REGION: us-east-1
   APP: ai-slop-detector
-  DEPLOY_ROLE: arn:aws:iam::303770518907:role/ai-slop-detector-github-deploy
-  REGISTRY: 303770518907.dkr.ecr.us-east-1.amazonaws.com
+  DEPLOY_ROLE: arn:aws:iam::712331360860:role/ai-slop-detector-github-deploy
+  REGISTRY: 712331360860.dkr.ecr.us-east-1.amazonaws.com
 
 jobs:
   test:
