@@ -5,32 +5,33 @@
 #   BUDGET_EMAIL=you@example.com bash infra/aws_setup.sh
 #
 # Needs: AWS CLI v2 logged in (aws login), Docker, and YOUTUBE_API_KEY in .env.
-# Creates, in us-east-1:
-#   - a monthly cost budget that emails BUDGET_EMAIL at 50% and 100%
+# Creates, in us-east-1, for about $20 a month:
+#   - a monthly cost budget that emails BUDGET_EMAIL at 50% and when the forecast passes 100%
 #   - an ECR repository for the image, keeping the last 5 images
 #   - the YouTube API key as an encrypted SSM parameter
 #   - a CloudWatch log group, 14 days of logs
-#   - IAM roles: task execution, ECS infrastructure, and GitHub Actions deploy (OIDC)
-#   - an ECS cluster and an ECS Express Mode service: Fargate tasks behind a
-#     load balancer with an HTTPS URL
+#   - an EC2 t3.small running the image with Docker, on a fixed (Elastic) IP,
+#     reachable only from CloudFront, no SSH: it is managed through SSM
+#   - a CloudFront distribution, which gives the HTTPS URL the extension calls
+#   - an IAM role GitHub Actions assumes with OIDC to push images and deploy
 set -euo pipefail
 
 REGION=us-east-1
 APP=ai-slop-detector
 GITHUB_REPO=HarshveerThind/ai-slop-detector
-BUDGET_USD=${BUDGET_USD:-80}
-CPU=1024          # 1 vCPU
-MEMORY=3072       # 3 GB, a scan with audio peaks at about 1.1 GB
-PORT=8000
+BUDGET_USD=${BUDGET_USD:-30}
+INSTANCE_TYPE=t3.small      # 2 vCPU, 2 GB. A scan with audio peaks at about 1.1 GB
+DISK_GB=30                  # the image is about 4 GB unpacked, with room for the next one
 PARAM=/$APP/youtube-api-key
-LOG_GROUP=/ecs/$APP
+LOG_GROUP=/ec2/$APP
 
 export AWS_REGION=$REGION AWS_DEFAULT_REGION=$REGION AWS_PAGER=""
 cd "$(dirname "$0")/.."
 
 : "${BUDGET_EMAIL:?Set BUDGET_EMAIL to the address that should get cost alerts}"
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
-ECR_URI=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com/$APP
+REGISTRY=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com
+ECR_URI=$REGISTRY/$APP
 echo "Account $ACCOUNT, region $REGION"
 
 exists() { "$@" > /dev/null 2>&1; }
@@ -85,20 +86,21 @@ role() {  # role NAME TRUST_JSON
   echo "iam: role $1"
 }
 
-EXEC_ROLE=$APP-task-execution
-role "$EXEC_ROLE" '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ecs-tasks.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
-aws iam attach-role-policy --role-name "$EXEC_ROLE" \
-  --policy-arn arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
-aws iam put-role-policy --role-name "$EXEC_ROLE" --policy-name read-youtube-key --policy-document \
-  "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"ssm:GetParameters\",\"Resource\":\"$PARAM_ARN\"}]}"
-
-INFRA_ROLE=$APP-ecs-infrastructure
-role "$INFRA_ROLE" '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ecs.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
-aws iam attach-role-policy --role-name "$INFRA_ROLE" \
-  --policy-arn arn:aws:iam::aws:policy/service-role/AmazonECSInfrastructureRoleforExpressGatewayServices
-
-EXEC_ROLE_ARN=arn:aws:iam::$ACCOUNT:role/$EXEC_ROLE
-INFRA_ROLE_ARN=arn:aws:iam::$ACCOUNT:role/$INFRA_ROLE
+# the server: pull images, read the key, write logs, be managed through SSM
+EC2_ROLE=$APP-ec2
+role "$EC2_ROLE" '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+aws iam attach-role-policy --role-name "$EC2_ROLE" --policy-arn arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+aws iam attach-role-policy --role-name "$EC2_ROLE" --policy-arn arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+aws iam put-role-policy --role-name "$EC2_ROLE" --policy-name app --policy-document "{
+  \"Version\":\"2012-10-17\",\"Statement\":[
+    {\"Effect\":\"Allow\",\"Action\":\"ssm:GetParameter\",\"Resource\":\"$PARAM_ARN\"},
+    {\"Effect\":\"Allow\",\"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],
+     \"Resource\":\"arn:aws:logs:$REGION:$ACCOUNT:log-group:$LOG_GROUP:*\"}]}"
+if ! exists aws iam get-instance-profile --instance-profile-name "$EC2_ROLE"; then
+  aws iam create-instance-profile --instance-profile-name "$EC2_ROLE" > /dev/null
+  aws iam add-role-to-instance-profile --instance-profile-name "$EC2_ROLE" --role-name "$EC2_ROLE"
+  sleep 10   # new instance profiles take a moment before EC2 accepts them
+fi
 
 # GitHub Actions logs in with a short lived OIDC token, so no AWS keys live in GitHub.
 # Only pushes to main of this repository can assume the deploy role.
@@ -121,51 +123,132 @@ aws iam put-role-policy --role-name "$DEPLOY_ROLE" --policy-name deploy --policy
       \"ecr:GetDownloadUrlForLayer\",\"ecr:InitiateLayerUpload\",\"ecr:UploadLayerPart\",
       \"ecr:CompleteLayerUpload\",\"ecr:PutImage\"],
      \"Resource\":\"arn:aws:ecr:$REGION:$ACCOUNT:repository/$APP\"},
-    {\"Effect\":\"Allow\",\"Action\":[\"ecs:UpdateExpressGatewayService\",\"ecs:DescribeExpressGatewayService\",
-      \"ecs:DescribeServices\",\"ecs:DescribeServiceDeployments\",\"ecs:ListServiceDeployments\",
-      \"ecs:DescribeTaskDefinition\",\"ecs:RegisterTaskDefinition\",\"ecs:TagResource\"],\"Resource\":\"*\"},
-    {\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":[\"$EXEC_ROLE_ARN\",\"$INFRA_ROLE_ARN\"]}]}"
-DEPLOY_ROLE_ARN=arn:aws:iam::$ACCOUNT:role/$DEPLOY_ROLE
-
-# new roles take a few seconds before other services accept them
-sleep 10
+    {\"Effect\":\"Allow\",\"Action\":\"ec2:DescribeInstances\",\"Resource\":\"*\"},
+    {\"Effect\":\"Allow\",\"Action\":\"ssm:SendCommand\",
+     \"Resource\":\"arn:aws:ssm:$REGION::document/AWS-RunShellScript\"},
+    {\"Effect\":\"Allow\",\"Action\":\"ssm:SendCommand\",\"Resource\":\"arn:aws:ec2:$REGION:$ACCOUNT:instance/*\",
+     \"Condition\":{\"StringEquals\":{\"ssm:resourceTag/App\":\"$APP\"}}},
+    {\"Effect\":\"Allow\",\"Action\":[\"ssm:GetCommandInvocation\",\"ssm:ListCommandInvocations\"],\"Resource\":\"*\"},
+    {\"Effect\":\"Allow\",\"Action\":\"cloudfront:ListDistributions\",\"Resource\":\"*\"}]}"
+echo "iam: deploy role $DEPLOY_ROLE"
 
 # ---------- image ----------
 TAG=$(git rev-parse --short HEAD)
-aws ecr get-login-password | docker login --username AWS --password-stdin "${ECR_URI%%/*}"
-docker build -t "$ECR_URI:$TAG" -t "$ECR_URI:latest" .
+aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+docker build --build-arg BUILDKIT_INLINE_CACHE=1 -t "$ECR_URI:$TAG" -t "$ECR_URI:latest" .
 docker push "$ECR_URI:$TAG"
 docker push "$ECR_URI:latest"
 echo "image: $ECR_URI:$TAG"
 
-# ---------- ECS ----------
-if [ "$(aws ecs describe-clusters --clusters "$APP" --query 'clusters[0].status' --output text 2>/dev/null)" != "ACTIVE" ]; then
-  aws ecs create-cluster --cluster-name "$APP" > /dev/null
+# ---------- network: only CloudFront can reach the server ----------
+VPC=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text)
+SG=$(aws ec2 describe-security-groups --filters Name=group-name,Values="$APP" Name=vpc-id,Values="$VPC" \
+  --query 'SecurityGroups[0].GroupId' --output text)
+if [ "$SG" = "None" ]; then
+  SG=$(aws ec2 create-security-group --group-name "$APP" --vpc-id "$VPC" \
+    --description "HTTP from CloudFront only" --query GroupId --output text)
+  CF_PREFIX=$(aws ec2 describe-managed-prefix-lists \
+    --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing \
+    --query 'PrefixLists[0].PrefixListId' --output text)
+  aws ec2 authorize-security-group-ingress --group-id "$SG" --ip-permissions \
+    "IpProtocol=tcp,FromPort=80,ToPort=80,PrefixListIds=[{PrefixListId=$CF_PREFIX,Description=CloudFront}]" > /dev/null
 fi
-echo "ecs: cluster $APP"
+echo "network: security group $SG"
 
-CONTAINER="{\"image\":\"$ECR_URI:$TAG\",\"containerPort\":$PORT,
-  \"awsLogsConfiguration\":{\"logGroup\":\"$LOG_GROUP\",\"logStreamPrefix\":\"ecs\"},
-  \"secrets\":[{\"name\":\"YOUTUBE_API_KEY\",\"valueFrom\":\"$PARAM_ARN\"}]}"
-SERVICE_ARN=arn:aws:ecs:$REGION:$ACCOUNT:service/$APP/$APP
+# ---------- the server ----------
+# deploy.sh pulls an image tag and swaps the running container. GitHub Actions
+# runs it through SSM on every deploy, and the first boot runs it with latest.
+USER_DATA=$(cat <<EOF
+#!/bin/bash
+set -euo pipefail
+dnf install -y docker
+systemctl enable --now docker
+if [ ! -f /swapfile ]; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  echo '/swapfile swap swap defaults 0 0' >> /etc/fstab
+fi
+mkdir -p /opt/$APP
+cat > /opt/$APP/deploy.sh <<'DEPLOY'
+#!/bin/bash
+set -euo pipefail
+TAG=\${1:-latest}
+aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin $REGISTRY
+docker pull $ECR_URI:\$TAG
+umask 077
+printf 'YOUTUBE_API_KEY=%s\n' "\$(aws ssm get-parameter --region $REGION --name $PARAM \
+  --with-decryption --query Parameter.Value --output text)" > /opt/$APP/env
+docker rm -f $APP > /dev/null 2>&1 || true
+docker run -d --name $APP --restart always -p 80:8000 --env-file /opt/$APP/env \
+  --log-driver awslogs --log-opt awslogs-region=$REGION --log-opt awslogs-group=$LOG_GROUP \
+  $ECR_URI:\$TAG > /dev/null
+for i in \$(seq 90); do
+  if curl -fs localhost/health; then
+    echo
+    docker image prune -af > /dev/null
+    exit 0
+  fi
+  sleep 2
+done
+echo "the new container did not become healthy"
+docker logs --tail 50 $APP || true
+exit 1
+DEPLOY
+chmod 700 /opt/$APP/deploy.sh
+/opt/$APP/deploy.sh latest
+EOF
+)
 
-if exists aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN"; then
-  aws ecs update-express-gateway-service --service-arn "$SERVICE_ARN" \
-    --primary-container "$CONTAINER" > /dev/null
-  echo "ecs: service updated to $TAG"
-else
-  aws ecs create-express-gateway-service --cluster "$APP" --service-name "$APP" \
-    --execution-role-arn "$EXEC_ROLE_ARN" --infrastructure-role-arn "$INFRA_ROLE_ARN" \
-    --health-check-path /health --primary-container "$CONTAINER" \
-    --cpu "$CPU" --memory "$MEMORY" --cpu-architecture X86_64 \
-    --scaling-target minTaskCount=1,maxTaskCount=2,autoScalingMetric=AVERAGE_CPU,autoScalingTargetValue=70 \
-    > /dev/null
-  echo "ecs: service created"
+INSTANCE=$(aws ec2 describe-instances --filters Name=tag:App,Values="$APP" \
+  Name=instance-state-name,Values=pending,running,stopping,stopped \
+  --query 'Reservations[0].Instances[0].InstanceId' --output text)
+if [ "$INSTANCE" = "None" ]; then
+  AMI=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 \
+    --query Parameter.Value --output text)
+  INSTANCE=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" \
+    --iam-instance-profile Name="$EC2_ROLE" --security-group-ids "$SG" \
+    --metadata-options HttpTokens=required,HttpEndpoint=enabled,HttpPutResponseHopLimit=2 \
+    --block-device-mappings "[{\"DeviceName\":\"/dev/xvda\",\"Ebs\":{\"VolumeSize\":$DISK_GB,\"VolumeType\":\"gp3\",\"Encrypted\":true}}]" \
+    --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$APP},{Key=App,Value=$APP}]" \
+    --user-data "$USER_DATA" --query 'Instances[0].InstanceId' --output text)
+  echo "ec2: launched $INSTANCE, waiting for it to run"
+  aws ec2 wait instance-running --instance-ids "$INSTANCE"
+fi
+echo "ec2: $INSTANCE"
+
+# a fixed IP, so the CloudFront origin never changes when the instance restarts
+EIP_ALLOC=$(aws ec2 describe-addresses --filters Name=tag:App,Values="$APP" \
+  --query 'Addresses[0].AllocationId' --output text)
+if [ "$EIP_ALLOC" = "None" ]; then
+  EIP_ALLOC=$(aws ec2 allocate-address --domain vpc \
+    --tag-specifications "ResourceType=elastic-ip,Tags=[{Key=App,Value=$APP}]" \
+    --query AllocationId --output text)
+fi
+aws ec2 associate-address --instance-id "$INSTANCE" --allocation-id "$EIP_ALLOC" > /dev/null
+EIP=$(aws ec2 describe-addresses --allocation-ids "$EIP_ALLOC" --query 'Addresses[0].PublicIp' --output text)
+ORIGIN=ec2-${EIP//./-}.compute-1.amazonaws.com
+echo "ec2: fixed IP $EIP, $ORIGIN"
+
+# ---------- CloudFront: the HTTPS URL ----------
+CACHING_DISABLED=4135ea2d-6df8-44a3-9df3-4b5a84be39ad        # managed cache policy
+ALL_VIEWER_EXCEPT_HOST=b689b0a8-53d0-40ab-baf2-68738e2966ac  # managed origin request policy
+DIST_DOMAIN=$(aws cloudfront list-distributions \
+  --query "DistributionList.Items[?Comment=='$APP'].DomainName | [0]" --output text)
+if [ "$DIST_DOMAIN" = "None" ] || [ -z "$DIST_DOMAIN" ]; then
+  DIST_DOMAIN=$(aws cloudfront create-distribution --distribution-config "{
+    \"CallerReference\":\"$APP-$(date +%s)\",\"Comment\":\"$APP\",\"Enabled\":true,
+    \"PriceClass\":\"PriceClass_100\",\"HttpVersion\":\"http2\",
+    \"Origins\":{\"Quantity\":1,\"Items\":[{\"Id\":\"ec2\",\"DomainName\":\"$ORIGIN\",
+      \"CustomOriginConfig\":{\"HTTPPort\":80,\"HTTPSPort\":443,\"OriginProtocolPolicy\":\"http-only\",
+        \"OriginReadTimeout\":60,\"OriginKeepaliveTimeout\":5}}]},
+    \"DefaultCacheBehavior\":{\"TargetOriginId\":\"ec2\",\"ViewerProtocolPolicy\":\"redirect-to-https\",
+      \"AllowedMethods\":{\"Quantity\":7,\"Items\":[\"GET\",\"HEAD\",\"OPTIONS\",\"PUT\",\"POST\",\"PATCH\",\"DELETE\"],
+        \"CachedMethods\":{\"Quantity\":2,\"Items\":[\"GET\",\"HEAD\"]}},
+      \"CachePolicyId\":\"$CACHING_DISABLED\",\"OriginRequestPolicyId\":\"$ALL_VIEWER_EXCEPT_HOST\",
+      \"Compress\":true}}" --query Distribution.DomainName --output text)
+  echo "cloudfront: created, it takes about 5 to 10 minutes to go live"
 fi
 
 echo
-echo "Deploy role for GitHub Actions: $DEPLOY_ROLE_ARN"
-echo "Service: $SERVICE_ARN"
-echo "Endpoint (may take a few minutes to come up):"
-aws ecs describe-express-gateway-service --service-arn "$SERVICE_ARN" \
-  --query 'service.activeConfigurations[0].ingressPaths[0].endpoint' --output text || true
+echo "Deploy role for GitHub Actions: arn:aws:iam::$ACCOUNT:role/$DEPLOY_ROLE"
+echo "Instance: $INSTANCE"
+echo "API URL: https://$DIST_DOMAIN"
