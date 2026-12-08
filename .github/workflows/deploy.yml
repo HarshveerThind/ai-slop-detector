@@ -34,6 +34,7 @@ jobs:
 
       - name: Install, with CPU only torch
         run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg   # the server image has it too
           grep -E '^(torch|torchvision)==' requirements.txt > torch-requirements.txt
           pip install -r torch-requirements.txt --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
