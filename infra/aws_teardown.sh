@@ -11,6 +11,8 @@ set -uo pipefail   # no -e: keep going past things that are already gone
 REGION=us-east-1
 APP=ai-slop-detector
 export AWS_REGION=$REGION AWS_DEFAULT_REGION=$REGION AWS_PAGER=""
+# Git Bash on Windows would rewrite /ec2/... style names into Windows paths
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text) || exit 1
 echo "This deletes the $APP server, its HTTPS URL, image registry, stored API key,"
@@ -29,8 +31,10 @@ if [ -n "$DIST" ] && [ "$DIST" != "None" ]; then
   ETAG=$(aws cloudfront get-distribution-config --id "$DIST" --query ETag --output text)
   aws cloudfront get-distribution-config --id "$DIST" --query DistributionConfig --output json \
     | sed 's/"Enabled": true/"Enabled": false/' > "$CONFIG"
+  # on Windows the AWS CLI needs the Windows form of the temp file's path
+  CONFIG_PATH=$(cygpath -m "$CONFIG" 2>/dev/null || echo "$CONFIG")
   aws cloudfront update-distribution --id "$DIST" --if-match "$ETAG" \
-    --distribution-config "file://$CONFIG" > /dev/null
+    --distribution-config "file://$CONFIG_PATH" > /dev/null
   rm -f "$CONFIG"
   step "waiting for CloudFront to finish disabling, a few minutes"
   aws cloudfront wait distribution-deployed --id "$DIST"

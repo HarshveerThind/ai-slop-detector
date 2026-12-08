@@ -26,6 +26,9 @@ PARAM=/$APP/youtube-api-key
 LOG_GROUP=/ec2/$APP
 
 export AWS_REGION=$REGION AWS_DEFAULT_REGION=$REGION AWS_PAGER=""
+# Git Bash on Windows rewrites arguments that start with / (like /ai-slop-detector/...)
+# into Windows paths before the AWS CLI sees them. This turns that off.
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 cd "$(dirname "$0")/.."
 
 : "${BUDGET_EMAIL:?Set BUDGET_EMAIL to the address that should get cost alerts}"
