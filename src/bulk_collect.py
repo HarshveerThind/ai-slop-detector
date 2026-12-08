@@ -59,6 +59,9 @@ assert not set(REAL_YT8M_FILES) & set(YT8M_FILES)
 MAX_SHORT_SECONDS = 180          # YouTube Shorts can be up to 3 minutes
 RECENT_UPLOADS = 50              # newest uploads looked at per real channel, 1 quota unit each
 REAL_CHANNEL_RATIO = 2           # stop looking once there are this many real channels per AI one
+# each new YouTube-8M file costs about 1,000 of the 10,000 daily API units, and the
+# deployed backend shares the same key, so a run only looks at a few
+FILES_PER_RUN = 3
 VIDEOS_PER_CHANNEL = 3
 # the metadata model does not see channel size (features.MODEL_METADATA_FEATURES),
 # and AI slop channels are mostly tiny while channels from YouTube-8M are not, so
@@ -199,12 +202,20 @@ def discover() -> None:
         ai_channels = len({r["channel_id"] for r in ai_candidates()})
         print(f"Real: Shorts published from {WINDOW_START[:10]} to {WINDOW_END[:10]}, "
               "like the AI ones", flush=True)
+        new_files = 0
         for name in REAL_YT8M_FILES:
             real_channels = len({r["channel_id"] for r in real_candidates()})
             if real_channels >= REAL_CHANNEL_RATIO * ai_channels:
                 print(f"{real_channels} real channels found, enough")
                 break
+            if load(f"real_{name}.json") is not None:
+                continue
+            if new_files >= FILES_PER_RUN:
+                print(f"Looked at {FILES_PER_RUN} new files, the rest of today's quota "
+                      "is left for the live API. Run discover again tomorrow.")
+                break
             discover_real_file(yt, name)
+            new_files += 1
     except Exception as error:
         if not quota_exceeded(error):
             raise

@@ -135,3 +135,23 @@ def test_collect_stops_on_a_long_failure_streak(tmp_path, monkeypatch, capsys):
     bc.collect()
     assert "blocking" in capsys.readouterr().out
     assert bc.load("failures.json") == {}     # blocks are not held against the videos
+
+
+def test_discover_looks_at_only_a_few_new_files_per_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(bc, "BULK_DIR", tmp_path)
+    monkeypatch.setattr(bc, "get_client", lambda: None)
+    monkeypatch.setattr(bc, "discover_ai", lambda yt: None)
+    monkeypatch.setattr(bc, "FILES_PER_RUN", 2)
+    bc.save("ai_candidates.json", [row(f"a{i}", f"A{i}") for i in range(50)])
+    bc.save(f"real_{bc.REAL_YT8M_FILES[0]}.json", [])   # done on an earlier day
+    looked_at = []
+
+    def fake_file(yt, name):
+        looked_at.append(name)
+        bc.save(f"real_{name}.json", [])
+
+    monkeypatch.setattr(bc, "discover_real_file", fake_file)
+    bc.discover()
+    assert looked_at == bc.REAL_YT8M_FILES[1:3]
+    bc.discover()   # the next day carries on
+    assert looked_at == bc.REAL_YT8M_FILES[1:5]
