@@ -115,10 +115,18 @@ fi
 echo "iam: GitHub OIDC provider"
 
 DEPLOY_ROLE=$APP-github-deploy
+# GitHub's token names the repository with its owner and repository IDs, like
+# repo:owner@123/name@456:ref:refs/heads/main. The IDs never change, so a new
+# repository that takes the same name later cannot deploy. The older form
+# without IDs is accepted too.
+GITHUB_IDS=$(curl -fsS "https://api.github.com/repos/$GITHUB_REPO" \
+  | python -c "import json, sys; d = json.load(sys.stdin); print(d['owner']['id'], d['id'])")
+read -r OWNER_ID REPO_ID <<< "$GITHUB_IDS"
+SUB_WITH_IDS="repo:${GITHUB_REPO%%/*}@$OWNER_ID/${GITHUB_REPO##*/}@$REPO_ID:ref:refs/heads/main"
 role "$DEPLOY_ROLE" "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",
   \"Principal\":{\"Federated\":\"$OIDC_ARN\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",
   \"Condition\":{\"StringEquals\":{\"token.actions.githubusercontent.com:aud\":\"sts.amazonaws.com\",
-  \"token.actions.githubusercontent.com:sub\":\"repo:$GITHUB_REPO:ref:refs/heads/main\"}}}]}"
+  \"token.actions.githubusercontent.com:sub\":[\"$SUB_WITH_IDS\",\"repo:$GITHUB_REPO:ref:refs/heads/main\"]}}}]}"
 aws iam put-role-policy --role-name "$DEPLOY_ROLE" --policy-name deploy --policy-document "{
   \"Version\":\"2012-10-17\",\"Statement\":[
     {\"Effect\":\"Allow\",\"Action\":\"ecr:GetAuthorizationToken\",\"Resource\":\"*\"},
