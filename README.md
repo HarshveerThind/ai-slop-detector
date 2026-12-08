@@ -14,6 +14,41 @@ It scores the current video only, not the channel. The result is a probability, 
 
 *Demo GIF to be added once the extension has been recorded in use.*
 
+## Try it
+
+The backend is deployed on AWS at `https://d2j1p7mx60szmz.cloudfront.net` and the extension already points at it, so there is nothing to run yourself: no server, no Python, no API key. The extension is not on the Chrome Web Store yet, so it is installed by hand:
+
+1. Download this repository: the green **Code** button, then **Download ZIP**, and unzip it. Or `git clone` it.
+2. Open `chrome://extensions` in Chrome and turn on **Developer mode** (top right).
+3. Click **Load unpacked** and pick the `extension` folder inside the download.
+4. Optional: click the puzzle piece in the toolbar and pin **AI Slop Detector**.
+5. Open any YouTube video or Short, let it play, and click the extension's icon.
+
+The scan shows a result straight away from the visuals and metadata. The voice check needs 20 seconds of the video to have played, with sound, at normal speed, and the score updates by itself once it has. If you clicked after watching for 20 seconds, the full result comes back at once.
+
+Good to know:
+
+- A scan with the voice check takes about 5 to 20 seconds, since the server runs on a small CPU. Results are cached for 7 days, so opening the extension again on the same video is instant.
+- The backend shares one YouTube API key with a daily limit. If the popup says **Daily YouTube limit reached**, try again after midnight Pacific time.
+- To update, download the repository again, replace the old folder, and click the reload arrow on the extension in `chrome://extensions`.
+
+## Deployment
+
+```mermaid
+flowchart LR
+    X[Extension] -- HTTPS --> CF[CloudFront]
+    CF -- HTTP, only CloudFront is allowed in --> EC2[EC2 t3.small<br/>Docker container]
+    EC2 --> SSM[SSM Parameter Store<br/>YouTube API key]
+    EC2 --> CW[CloudWatch Logs]
+    GH[GitHub Actions] -- OIDC, no stored AWS keys --> ECR[ECR image registry]
+    GH -- SSM Run Command, no SSH --> EC2
+    ECR --> EC2
+```
+
+- **Hosting:** one EC2 `t3.small` runs the Docker image behind CloudFront, which provides the HTTPS URL. The server's firewall only accepts CloudFront, it has no SSH, and the voice model runs with int8 weights so it fits in 2 GB. About $22 a month.
+- **Continuous deployment:** every push and pull request runs the Python and extension tests in GitHub Actions. A push to `main` that changes the backend also builds the image, pushes it to ECR, swaps the container on the server through SSM, and checks that `/health` serves the new model version (`.github/workflows/deploy.yml`).
+- **Infrastructure as scripts:** `infra/aws_setup.sh` creates everything with the AWS CLI and is safe to rerun: the budget alert, ECR, the encrypted key, logs, IAM roles including the GitHub OIDC deploy role, the server, the fixed IP and CloudFront. `infra/aws_teardown.sh` deletes all of it.
+
 ## How a request flows
 
 ```mermaid
