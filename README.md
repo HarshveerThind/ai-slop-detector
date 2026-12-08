@@ -90,7 +90,7 @@ pip install -r requirements.txt
 uvicorn api:app --app-dir src --port 8000
 ```
 
-Then load the extension: open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and pick the `extension` folder. `extension/config.js` points at `http://localhost:8000` by default.
+Then load the extension: open `chrome://extensions`, turn on Developer mode, click **Load unpacked** and pick the `extension` folder. `extension/config.js` points at the deployed backend. To use a local backend, set it to `http://localhost:8000` and add `http://localhost:8000/*` to `host_permissions` in `extension/manifest.json`.
 
 Run the tests with `pytest`, and the extension tests with `node --test tests/extension/background.test.mjs tests/extension/content.test.mjs`.
 

@@ -6,7 +6,7 @@
   "permissions": ["activeTab", "storage", "scripting"],
   "host_permissions": [
     "https://www.youtube.com/*",
-    "http://localhost:8000/*"
+    "https://d2j1p7mx60szmz.cloudfront.net/*"
   ],
   "background": {
     "service_worker": "background.js"
