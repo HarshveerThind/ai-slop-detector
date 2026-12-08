@@ -12,10 +12,10 @@ import joblib
 import pandas as pd
 
 from collect import fetch_for_scoring
-from config import MODEL_DIR
+from config import MODEL_DIR, SAMPLE_RATE
 from features import (
-    FRAME_COLUMNS, _load_clip, _load_voice_pipeline, metadata_features, stack_inputs,
-    stored_path, visual_score, voice_score,
+    FRAME_COLUMNS, VOICE_WINDOW_SECONDS, _load_clip, _load_voice_pipeline, metadata_features,
+    release_free_memory, stack_inputs, stored_path, visual_score, voice_score,
 )
 
 REASON_CUTOFF = 0.7
@@ -33,10 +33,21 @@ def load_models() -> dict:
 
 
 def warm_up() -> None:
-    """Loads everything up front so the first request is not the slow one."""
+    """Loads everything and runs each model once, so the first real request does
+    not pay for the one time setup. On a small CPU server that first run alone
+    took about a minute, past CloudFront's 60 second limit."""
+    import numpy as np
+    import torch
+    from PIL import Image
+
     config = load_models()["config"]
-    _load_clip()
-    _load_voice_pipeline(config["voice_model_id"])
+    model, preprocess, device = _load_clip()
+    with torch.no_grad():
+        model.encode_image(preprocess(Image.new("RGB", (480, 360))).unsqueeze(0).to(device))
+    pipe = _load_voice_pipeline(config["voice_model_id"])
+    noise = np.random.default_rng(0).normal(0, 0.01, SAMPLE_RATE * VOICE_WINDOW_SECONDS)
+    pipe({"raw": noise.astype(np.float32), "sampling_rate": SAMPLE_RATE}, top_k=None)
+    release_free_memory()
 
 
 def model_version() -> str:

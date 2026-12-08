@@ -25,6 +25,8 @@ config = json.load(open('models/config.json')); \
 open_clip.create_model_and_transforms(config['clip_model'], pretrained=config['clip_pretrained']); \
 pipeline('audio-classification', model=config['voice_model_id'])"
 ENV HF_HUB_OFFLINE=1
+# fewer malloc arenas, so memory freed by torch is not stranded in many pools on a 2 GB server
+ENV MALLOC_ARENA_MAX=2
 
 COPY src/ src/
 COPY models/ models/

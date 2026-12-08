@@ -285,10 +285,29 @@ def _load_voice_pipeline(model_id: str):
 
 
 def quantize_for_cpu(model):
-    """Dynamic int8 quantization of the linear layers, where nearly all the time goes."""
+    """Dynamic int8 quantization of the linear layers, where nearly all the time
+    goes. Done in place so the full size weights are never copied, then the freed
+    memory is handed back to the system, so a small server does not swap."""
+    import gc
+
     import torch
 
-    return torch.ao.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8)
+    model = torch.ao.quantization.quantize_dynamic(
+        model, {torch.nn.Linear}, dtype=torch.qint8, inplace=True)
+    gc.collect()
+    release_free_memory()
+    return model
+
+
+def release_free_memory() -> None:
+    """Asks glibc to return freed memory to the system. Python and torch keep it
+    otherwise, and on a 2 GB server it ends up in swap. Does nothing off Linux."""
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
 
 
 def voice_windows(audio: np.ndarray) -> list[np.ndarray]:
