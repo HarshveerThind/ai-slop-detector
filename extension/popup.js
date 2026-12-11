@@ -1,6 +1,8 @@
 // Renders whatever state the background worker has stored, and nothing else.
 
 const RECORD_SECONDS = 20;
+const GAUGE_LENGTH = 326.73; // circumference of the gauge circle, 2 * pi * 52
+const HIGH = 0.5; // sub-scores at or above this are shown in red
 const VERDICT_TEXT = {
   likely_ai: "Likely AI",
   unsure: "Unsure",
@@ -29,11 +31,11 @@ function send(type, extra = {}) {
   chrome.runtime.sendMessage({ type, videoId, tabId, ...extra }).catch(() => {});
 }
 
-function showMessage(text, { button = null, onClick = null } = {}) {
+function showMessage(text, { loading = false, button = null, onClick = null } = {}) {
   el("result").hidden = true;
   el("message").hidden = false;
   el("message-text").textContent = text;
-  el("progress").hidden = true;
+  el("spinner").hidden = !loading;
 
   el("message-button").hidden = !button;
   if (button) {
@@ -57,6 +59,7 @@ function renderScore(id, value, pendingText = null, pendingFill = 0) {
   row.querySelector(".score-value").textContent = text;
   row.querySelector(".fill").style.width = `${fill * 100}%`;
   row.classList.toggle("pending", Boolean(pendingText));
+  row.classList.toggle("high", !pendingText && available && value >= HIGH);
 }
 
 // short text for the voice row while the voice check is not in the result yet
@@ -69,17 +72,17 @@ function voiceRowText(voice) {
   return `listening ${voice.seconds}/${RECORD_SECONDS}s`;
 }
 
-// one line under the headline that says what happens next
+// one line under the verdict that says what happens next
 function voiceNoteText(voice) {
   if (voice.status === "checking") return "Checking the voice, the score will update";
   if (voice.status === "unavailable") {
     return {
-      no_listener: "Voice not checked. Refresh the YouTube tab, play the video, then press Rescan",
+      no_listener: "Voice not checked. Refresh the YouTube tab, play the video, then scan again",
       failed: "Voice not checked, this video's audio could not be captured",
       left: "Voice not checked, you left the video before 20 seconds played",
-      silent: "Voice not checked, the audio was silent. Unmute the video, then press Rescan",
-      server: "Voice check failed on the server, press Rescan to try again",
-    }[voice.reason] || "Voice not checked. Play the video with sound, then press Rescan";
+      silent: "Voice not checked, the audio was silent. Unmute the video, then scan again",
+      server: "Voice check failed on the server, scan again to try again",
+    }[voice.reason] || "Voice not checked. Play the video with sound, then scan again";
   }
   if (voice.waiting === "ad") return "The voice check continues after the ad";
   if (voice.waiting === "paused" || voice.waiting === "no_video") {
@@ -89,16 +92,20 @@ function voiceNoteText(voice) {
   return "Listening for the voice check, the score will update on its own";
 }
 
+function renderGauge(result) {
+  const overall = Math.max(0, Math.min(1, result.overall));
+  el("overall-number").textContent = `${Math.round(overall * 100)}%`;
+  el("gauge").className = `gauge ${result.verdict}`;
+  el("gauge-fill").style.strokeDashoffset = `${GAUGE_LENGTH * (1 - overall)}`;
+  el("verdict").textContent = VERDICT_TEXT[result.verdict] || result.verdict;
+  el("verdict").className = `pill ${result.verdict}`;
+}
+
 function showResult(result, voice) {
   el("message").hidden = true;
   el("result").hidden = false;
 
-  el("verdict").textContent = VERDICT_TEXT[result.verdict] || result.verdict;
-  el("verdict").className = result.verdict;
-  // the number is always the chance of AI, spelled out so it is never read as
-  // the chance of the verdict next to it
-  el("overall").textContent = `${Math.round(result.overall * 100)}% chance it's AI`;
-  el("overall").className = result.verdict;
+  renderGauge(result);
 
   el("voice-note").hidden = !voice;
   if (voice) el("voice-note").textContent = voiceNoteText(voice);
@@ -112,8 +119,13 @@ function showResult(result, voice) {
   renderScore("score-visuals", result.visuals);
   renderScore("score-metadata", result.metadata);
 
-  const reasons = el("reasons");
-  reasons.replaceChildren(
+  // the thumbnail has its own card and never feeds the overall score.
+  // Older backends do not send it, then the card stays hidden
+  const hasThumbnail = result.thumbnail !== null && result.thumbnail !== undefined;
+  el("thumbnail-card").hidden = !hasThumbnail;
+  if (hasThumbnail) renderScore("score-thumbnail", result.thumbnail);
+
+  el("reasons").replaceChildren(
     ...result.reasons.map((reason) => {
       const item = document.createElement("li");
       item.textContent = reason;
@@ -125,7 +137,7 @@ function showResult(result, voice) {
 function render(current) {
   switch (current.state) {
     case "scoring":
-      showMessage("Scoring this video");
+      showMessage("Scanning this video", { loading: true });
       break;
     case "done":
       showResult(current.result, current.voice || null);
@@ -137,7 +149,7 @@ function render(current) {
       });
       break;
     default:
-      showMessage("Starting scan");
+      showMessage("Starting scan", { loading: true });
   }
 }
 
@@ -147,7 +159,7 @@ async function init() {
   tabId = tab ? tab.id : null;
 
   if (!videoId) {
-    showMessage("Open a YouTube video to scan it");
+    showMessage("Open a YouTube video or Short to scan it");
     return;
   }
 

@@ -10,7 +10,7 @@
 importScripts("config.js");
 
 const STALE_MS = { scoring: 120000 };
-const BADGE_COLORS = { likely_ai: "#d93025", unsure: "#80868b", likely_human: "#188038" };
+const BADGE_COLORS = { likely_ai: "#ff2a3d", unsure: "#5a5a65", likely_human: "#2b2b33" };
 
 function stateKey(videoId) {
   return `video:${videoId}`;

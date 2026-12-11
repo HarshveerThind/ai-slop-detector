@@ -1,104 +1,228 @@
+/* Black and red. Red means "points to AI": the gauge, the bars, the AI verdict. */
 :root {
-  color-scheme: light dark;
-  --bg: #ffffff;
-  --text: #1f1f1f;
-  --muted: #5f6368;
-  --track: #e8eaed;
-  --fill: #5f6368;
-  --ai: #d93025;
-  --unsure: #80868b;
-  --human: #188038;
-  --button: #f1f3f4;
-  --button-hover: #e3e5e8;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #202124;
-    --text: #e8eaed;
-    --muted: #9aa0a6;
-    --track: #3c4043;
-    --fill: #9aa0a6;
-    --ai: #f28b82;
-    --unsure: #9aa0a6;
-    --human: #81c995;
-    --button: #3c4043;
-    --button-hover: #4a4e52;
-  }
+  color-scheme: dark;
+  --bg: #0a0a0c;
+  --surface: #141418;
+  --surface-2: #1c1c22;
+  --border: #26262e;
+  --text: #f4f4f6;
+  --muted: #8d8d98;
+  --red: #ff2a3d;
+  --red-deep: #b3121f;
+  --red-glow: rgba(255, 42, 61, 0.35);
+  --track: #24242b;
+  --radius: 14px;
 }
 
 * {
   box-sizing: border-box;
 }
 
-body {
-  width: 300px;
-  margin: 0;
-  padding: 16px;
+html {
   background: var(--bg);
+}
+
+body {
+  width: 320px;
+  margin: 0;
+  padding: 14px 14px 12px;
+  background: radial-gradient(120% 60% at 50% -10%, #2a0a0e 0%, var(--bg) 55%);
   color: var(--text);
-  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 13px/1.45 "Inter", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 [hidden] {
   display: none !important;
 }
 
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.brand img {
+  border-radius: 5px;
+}
+
+.card {
+  padding: 14px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* ---------- message and loading ---------- */
+
+#message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 22px 16px;
+  text-align: center;
+}
+
 #message-text {
-  margin: 4px 0 12px;
+  margin: 0;
   font-size: 14px;
 }
 
-.headline {
+.spinner {
+  width: 34px;
+  height: 34px;
+  border: 3px solid var(--track);
+  border-top-color: var(--red);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- headline gauge ---------- */
+
+.hero {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-bottom: 14px;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 14px;
 }
 
-#verdict {
-  font-size: 28px;
-  font-weight: 700;
-  line-height: 1.1;
+.gauge {
+  position: relative;
+  width: 148px;
+  height: 148px;
 }
 
-#overall {
-  font-size: 15px;
-  font-weight: 500;
+.gauge svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.gauge circle {
+  fill: none;
+  stroke-width: 10;
+}
+
+.gauge-track {
+  stroke: var(--track);
+}
+
+.gauge-fill {
+  stroke: var(--red);
+  stroke-linecap: round;
+  stroke-dasharray: 326.73;   /* 2 * pi * 52 */
+  stroke-dashoffset: 326.73;
+  transition: stroke-dashoffset 0.6s ease, stroke 0.3s ease;
+  filter: drop-shadow(0 0 6px var(--red-glow));
+}
+
+.gauge.likely_human .gauge-fill {
+  stroke: #d9d9de;
+  filter: none;
+}
+
+.gauge.unsure .gauge-fill {
+  stroke: #9a9aa5;
+  filter: none;
+}
+
+.gauge-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+#overall-number {
+  font-size: 36px;
+  font-weight: 800;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
-.likely_ai {
-  color: var(--ai);
+.gauge-caption {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
 }
 
-.unsure {
-  color: var(--unsure);
+.pill {
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
-.likely_human {
-  color: var(--human);
+.pill.likely_ai {
+  background: var(--red);
+  color: #fff;
+  box-shadow: 0 0 18px var(--red-glow);
 }
 
-.score {
-  margin-bottom: 10px;
+.pill.unsure {
+  border: 1px solid #5a5a65;
+  color: #c9c9d1;
+}
+
+.pill.likely_human {
+  border: 1px solid #d9d9de;
+  color: #f4f4f6;
 }
 
 #voice-note {
-  margin: -6px 0 12px;
+  margin: 0;
+  max-width: 260px;
   color: var(--muted);
   font-size: 12px;
+  text-align: center;
 }
 
-/* the voice row while its check is still running */
-.score.pending .score-value {
-  font-style: italic;
+/* ---------- score rows ---------- */
+
+.score {
+  margin-bottom: 12px;
+}
+
+.score:last-of-type {
+  margin-bottom: 0;
 }
 
 .score-label {
   display: flex;
   justify-content: space-between;
-  margin-bottom: 3px;
+  margin-bottom: 6px;
+  font-weight: 500;
 }
 
 .score-value {
@@ -106,58 +230,119 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.score.high .score-value {
+  color: var(--red);
+  font-weight: 600;
+}
+
+/* the voice row while its check is still running */
+.score.pending .score-value {
+  font-style: italic;
+}
+
 .bar {
   height: 6px;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: 999px;
   background: var(--track);
 }
 
 .fill {
   width: 0;
   height: 100%;
-  border-radius: 3px;
-  background: var(--fill);
-  transition: width 0.3s ease;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--red-deep), var(--red));
+  transition: width 0.5s ease;
 }
 
-#progress {
-  margin-bottom: 12px;
+.score.pending .fill {
+  background: linear-gradient(90deg, #3a3a44, #6b6b78);
 }
 
 #reasons {
-  margin: 12px 0;
-  padding-left: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
 }
 
 #reasons:empty {
   display: none;
 }
 
+#reasons li {
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 42, 61, 0.45);
+  border-radius: 999px;
+  background: rgba(255, 42, 61, 0.1);
+  color: #ffb3ba;
+  font-size: 11px;
+}
+
+/* ---------- thumbnail, kept apart from the score ---------- */
+
+.thumbnail-card {
+  background: var(--surface-2);
+  border-style: dashed;
+}
+
+.tag {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.hint {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* ---------- buttons and footer ---------- */
+
 button {
   width: 100%;
-  margin-top: 4px;
-  padding: 7px 10px;
+  padding: 9px 12px;
   border: 0;
-  border-radius: 6px;
-  background: var(--button);
-  color: var(--text);
+  border-radius: 10px;
+  background: var(--red);
+  color: #fff;
   font: inherit;
+  font-weight: 600;
   cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 button:hover {
-  background: var(--button-hover);
+  background: #ff4555;
+}
+
+button.ghost {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+}
+
+button.ghost:hover {
+  border-color: var(--red);
+  background: rgba(255, 42, 61, 0.08);
 }
 
 button:focus-visible {
-  outline: 2px solid var(--muted);
+  outline: 2px solid var(--red);
   outline-offset: 2px;
 }
 
 footer {
-  margin-top: 12px;
+  margin-top: 10px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
   text-align: center;
+  text-transform: uppercase;
 }

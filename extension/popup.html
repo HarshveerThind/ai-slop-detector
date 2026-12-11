@@ -6,37 +6,64 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
+    <header class="brand">
+      <img src="icons/48.png" alt="" width="20" height="20" />
+      <span>AI Slop Detector</span>
+    </header>
+
     <main>
-      <section id="message" hidden>
+      <section id="message" class="card" hidden>
+        <div id="spinner" class="spinner" hidden></div>
         <p id="message-text"></p>
-        <div id="progress" class="bar" hidden><div id="progress-fill" class="fill"></div></div>
         <button id="message-button" type="button" hidden></button>
       </section>
 
       <section id="result" hidden>
-        <div class="headline">
-          <span id="verdict"></span>
-          <span id="overall"></span>
-        </div>
-        <p id="voice-note" hidden></p>
-
-        <div class="score" id="score-voice">
-          <div class="score-label"><span>Voice</span><span class="score-value"></span></div>
-          <div class="bar"><div class="fill"></div></div>
-        </div>
-        <div class="score" id="score-visuals">
-          <div class="score-label"><span>Visuals</span><span class="score-value"></span></div>
-          <div class="bar"><div class="fill"></div></div>
-        </div>
-        <div class="score" id="score-metadata">
-          <div class="score-label"><span>Metadata</span><span class="score-value"></span></div>
-          <div class="bar"><div class="fill"></div></div>
+        <div class="hero">
+          <div class="gauge" id="gauge">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <circle class="gauge-track" cx="60" cy="60" r="52" />
+              <circle class="gauge-fill" id="gauge-fill" cx="60" cy="60" r="52" />
+            </svg>
+            <div class="gauge-center">
+              <span id="overall-number">0%</span>
+              <span class="gauge-caption">chance it's AI</span>
+            </div>
+          </div>
+          <span id="verdict" class="pill"></span>
+          <p id="voice-note" hidden></p>
         </div>
 
-        <ul id="reasons"></ul>
-        <button id="rescan" type="button">Rescan</button>
+        <div class="card">
+          <h2>What we checked</h2>
+          <div class="score" id="score-voice">
+            <div class="score-label"><span>Voice</span><span class="score-value"></span></div>
+            <div class="bar"><div class="fill"></div></div>
+          </div>
+          <div class="score" id="score-visuals">
+            <div class="score-label"><span>Visuals</span><span class="score-value"></span></div>
+            <div class="bar"><div class="fill"></div></div>
+          </div>
+          <div class="score" id="score-metadata">
+            <div class="score-label"><span>Title and details</span><span class="score-value"></span></div>
+            <div class="bar"><div class="fill"></div></div>
+          </div>
+          <ul id="reasons"></ul>
+        </div>
+
+        <div class="card thumbnail-card" id="thumbnail-card" hidden>
+          <h2>Thumbnail <span class="tag">not part of the score</span></h2>
+          <div class="score" id="score-thumbnail">
+            <div class="score-label"><span>Looks AI made</span><span class="score-value"></span></div>
+            <div class="bar"><div class="fill"></div></div>
+          </div>
+          <p class="hint">Real creators often use edited or AI made thumbnails, so this only describes the thumbnail, not the video.</p>
+        </div>
+
+        <button id="rescan" type="button" class="ghost">Scan again</button>
       </section>
     </main>
+
     <footer>A probability, not proof</footer>
     <script src="popup.js"></script>
   </body>
