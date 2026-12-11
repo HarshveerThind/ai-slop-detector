@@ -21,7 +21,7 @@ from sklearn.metrics import (
 from sklearn.model_selection import GroupKFold
 
 from config import (
-    CLIP_MODEL, CLIP_PRETRAINED, MODEL_DIR, RANDOM_SEED, REPORT_DIR, VOICE_MODEL,
+    CLIP_MODEL, CLIP_PRETRAINED, FEATURE_DIR, MODEL_DIR, RANDOM_SEED, REPORT_DIR, VOICE_MODEL,
 )
 from features import (
     FRAME_COLUMNS, METADATA_FEATURES, MODEL_METADATA_FEATURES, build_voice_cache, load_train_rows,
@@ -30,7 +30,9 @@ from features import (
 
 N_FOLDS = 5
 UNSURE_MARGIN = 0.15
-VISUAL_PROBE = "visual_probe.joblib"   # trained by visual_probe.py
+VISUAL_PROBE = "visual_probe.joblib"   # trained by image_probes.py
+THUMBNAIL_PROBE = "thumbnail_probe.joblib"
+VISUAL_OOF = FEATURE_DIR / "visual_oof.parquet"   # written by image_probes.py
 STACK_FULL = ["metadata", "visuals", "voice"]
 STACK_NO_VOICE = ["metadata", "visuals"]
 
@@ -114,12 +116,17 @@ def load_training_frame(probe) -> pd.DataFrame:
     )[METADATA_FEATURES]
     base = pd.DataFrame(rows)[
         ["video_id", "channel_id", "channel_title", "source", "label",
-         "ai_voice", "ai_visuals", "ai_thumbnail", "disclosure_flag"]
+         "ai_voice", "ai_visuals", "ai_thumbnail", "disclosure_flag", "thumb_path"]
     ].rename(columns={"disclosure_flag": "raw_disclosure"})
     frame = pd.concat([base, features], axis=1)
-    # the probe never saw these videos, so its scores are already honest
+    # the probe trained on the bulk collected videos, so those get the out of fold
+    # scores image_probes.py saved. It never saw the hand labeled ones, so their
+    # live scores are already honest
     frame["visuals"] = [visual_score([stored_path(r[c]) for c in FRAME_COLUMNS], probe)
                         for r in rows]
+    if VISUAL_OOF.exists():
+        oof = pd.read_parquet(VISUAL_OOF).set_index("video_id")["visuals"]
+        frame["visuals"] = frame["video_id"].map(oof).fillna(frame["visuals"])
     voice = build_voice_cache(VOICE_MODEL["model_id"], VOICE_MODEL["fake_label"])
     return frame.merge(voice, on="video_id", how="left")
 
@@ -130,6 +137,14 @@ def main() -> None:
     labels = frame["label"].to_numpy()
     # bulk collected rows have ai_voice unknown, which shows up as NaN
     visual_labels = frame["ai_visuals"].to_numpy(dtype=float)
+    # the thumbnail score is shown on its own and never feeds the stackers. Only the
+    # hand labeled rows have ai_thumbnail, and the thumbnail model never trained on them
+    thumb_probe_path = MODEL_DIR / THUMBNAIL_PROBE
+    thumbnail = np.full(len(frame), np.nan)
+    if thumb_probe_path.exists():
+        thumb_probe = joblib.load(thumb_probe_path)
+        thumbnail = np.array([visual_score([stored_path(p)], thumb_probe) for p in frame["thumb_path"]])
+    thumbnail_labels = frame["ai_thumbnail"].to_numpy(dtype=float)
     voice_labels = frame["ai_voice"].to_numpy(dtype=float)
     print(f"{len(frame)} train rows from {frame['channel_id'].nunique()} channels, "
           f"{int(labels.sum())} positive")
@@ -167,6 +182,8 @@ def main() -> None:
         "visuals vs ai_visuals": own_threshold_metrics(visual_labels, visuals),
         "voice vs ai_voice": own_threshold_metrics(voice_labels, voice),
     }
+    if not np.isnan(thumbnail).all():
+        metrics["thumbnail vs ai_thumbnail"] = own_threshold_metrics(thumbnail_labels, thumbnail)
     # the hand labeled rows are the closest to real use, so they get their own line
     hand = (frame["source"] == "hand").to_numpy()
     if hand.any() and not hand.all():
@@ -201,6 +218,7 @@ def main() -> None:
         "clip_model": CLIP_MODEL,
         "clip_pretrained": CLIP_PRETRAINED,
         "visual_model": VISUAL_PROBE,
+        "thumbnail_model": THUMBNAIL_PROBE if (MODEL_DIR / THUMBNAIL_PROBE).exists() else None,
         "visual_images": FRAME_COLUMNS,
         "voice_model_id": VOICE_MODEL["model_id"],
         "voice_fake_label": VOICE_MODEL["fake_label"],
@@ -213,6 +231,8 @@ def main() -> None:
             "metadata": metrics["metadata vs label"]["threshold"],
             "visuals": metrics["visuals vs ai_visuals"]["threshold"],
             "voice": metrics["voice vs ai_voice"]["threshold"],
+            **({"thumbnail": metrics["thumbnail vs ai_thumbnail"]["threshold"]}
+               if "thumbnail vs ai_thumbnail" in metrics else {}),
         },
         "training_rows": {
             "total": len(frame),

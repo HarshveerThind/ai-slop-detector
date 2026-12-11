@@ -46,13 +46,15 @@ def main() -> None:
     for row in rows:
         frame_paths = [stored_path(row[c]) for c in FRAME_COLUMNS]
         wav_path = stored_path(row["audio_path"])
-        results.append(score_row(row, frame_paths, wav_path, parse_time(row["collected_at"])))
+        results.append(score_row(row, frame_paths, wav_path, parse_time(row["collected_at"]),
+                                 stored_path(row["thumb_path"])))
 
     label = [r["label"] for r in rows]
     overall = as_scores([r["overall"] for r in results])
     voice = as_scores([r["voice"] for r in results])
     visuals = as_scores([r["visuals"] for r in results])
     metadata = as_scores([r["metadata"] for r in results])
+    thumbnail = as_scores([r.get("thumbnail") for r in results])
 
     # no-voice path: same rows with no audio, what happens when capture fails
     no_voice_results = []
@@ -68,6 +70,9 @@ def main() -> None:
         "visuals vs ai_visuals": binary_metrics([r["ai_visuals"] for r in rows], visuals, sub["visuals"]),
         "voice vs ai_voice": binary_metrics([r["ai_voice"] for r in rows], voice, sub["voice"]),
     }
+    if "thumbnail" in sub and not np.isnan(thumbnail).all():
+        metrics["thumbnail vs ai_thumbnail"] = binary_metrics(
+            [r["ai_thumbnail"] for r in rows], thumbnail, sub["thumbnail"])
 
     print(f"{len(rows)} test rows from {len({r['channel_id'] for r in rows})} channels")
     print_metrics_table(metrics)
@@ -75,7 +80,8 @@ def main() -> None:
     per_video = [
         {"video_id": row["video_id"], "channel_title": row["channel_title"],
          "label": row["label"], "ai_voice": row["ai_voice"], "ai_visuals": row["ai_visuals"],
-         **{k: result[k] for k in ("overall", "verdict", "voice", "visuals", "metadata")}}
+         **{k: result.get(k) for k in ("overall", "verdict", "voice", "visuals", "metadata",
+                                       "thumbnail")}}
         for row, result in zip(rows, results)
     ]
 

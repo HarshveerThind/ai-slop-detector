@@ -27,9 +27,19 @@ def load_models() -> dict:
         "config": json.loads((MODEL_DIR / "config.json").read_text()),
         "metadata": joblib.load(MODEL_DIR / "metadata_lgbm.joblib"),
         "visuals": joblib.load(MODEL_DIR / "visual_probe.joblib"),
+        "thumbnail": load_thumbnail_probe(),
         "stacker_full": joblib.load(MODEL_DIR / "stacker_full.joblib"),
         "stacker_no_voice": joblib.load(MODEL_DIR / "stacker_no_voice.joblib"),
     }
+
+
+def load_thumbnail_probe():
+    """The thumbnail model, or None for models trained before it existed."""
+    config = json.loads((MODEL_DIR / "config.json").read_text())
+    name = config.get("thumbnail_model")
+    if name and (MODEL_DIR / name).exists():
+        return joblib.load(MODEL_DIR / name)
+    return None
 
 
 def warm_up() -> None:
@@ -80,8 +90,10 @@ def reasons_for(voice: float, visuals: float, metadata: float, disclosed: bool) 
     return reasons
 
 
-def score_row(row: dict, frame_paths: list[Path], wav_path: Path | None, now: datetime) -> dict:
-    """The serving path. Turns raw metadata, the 3 auto frames and audio into the result."""
+def score_row(row: dict, frame_paths: list[Path], wav_path: Path | None, now: datetime,
+              thumb_path: Path | None = None) -> dict:
+    """The serving path. Turns raw metadata, the 3 auto frames and audio into the
+    result. The thumbnail gets its own score, which is not part of the overall."""
     models = load_models()
     config = models["config"]
 
@@ -104,6 +116,10 @@ def score_row(row: dict, frame_paths: list[Path], wav_path: Path | None, now: da
     }])[columns])
     overall = float(stacker.predict_proba(stack_X)[0, 1])
 
+    thumbnail = math.nan
+    if models["thumbnail"] is not None and thumb_path is not None:
+        thumbnail = visual_score([thumb_path], models["thumbnail"])
+
     return {
         "video_id": row["video_id"],
         "overall": round(overall, 4),
@@ -111,6 +127,7 @@ def score_row(row: dict, frame_paths: list[Path], wav_path: Path | None, now: da
         "voice": _rounded(voice),
         "visuals": _rounded(visuals),
         "metadata": _rounded(metadata),
+        "thumbnail": _rounded(thumbnail),
         "reasons": reasons_for(voice, visuals, metadata, row.get("disclosure_flag") == 1),
         "audio_used": audio_used,
         "model_version": config["model_version"],
@@ -122,4 +139,5 @@ def score_video(video_id: str, audio_path: Path | None) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         row = fetch_for_scoring(video_id, Path(tmp))
         frame_paths = [stored_path(row[c]) for c in FRAME_COLUMNS]
-        return score_row(row, frame_paths, audio_path, datetime.now(timezone.utc))
+        return score_row(row, frame_paths, audio_path, datetime.now(timezone.utc),
+                         stored_path(row.get("thumb_path")))
